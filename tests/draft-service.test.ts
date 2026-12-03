@@ -93,6 +93,19 @@ describe("createDraft: unanswerable", () => {
     expect(model.calls).toHaveLength(1);
   });
 
+  it("replaces a claim that the product does not contain something", async () => {
+    const model = stubGenerator("It does not contain tree nuts.");
+    const response = await createDraft(
+      { question: "does it contain tree nuts?", productId: "DSP-001" },
+      await deps({ generate: model.generate }),
+    );
+
+    expect(response.status).toBe("unanswerable");
+    expect(response.draft).toBe(UNANSWERABLE_REPLY);
+    expect(response.guard.grounding?.reason).toBe("absence_claim");
+    expect(model.calls).toHaveLength(1);
+  });
+
   it("normalises the model's own fallback sentence", async () => {
     const model = stubGenerator(UNANSWERABLE_REPLY);
     const response = await createDraft(

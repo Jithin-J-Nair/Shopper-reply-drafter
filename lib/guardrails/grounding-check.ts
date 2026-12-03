@@ -14,6 +14,7 @@ import {
   CURRENCY_WORDS,
   FREE_FROM_IGNORE,
   GENERIC_WORDS,
+  LISTING_CUES,
   NEGATION_CUES,
 } from "@/lib/guardrails/lexicon";
 import {
@@ -37,13 +38,19 @@ import {
  * Every word in the draft must trace back to the product record, to a catalog
  * common name for one of the product's listed ingredients, to the generic
  * reply vocabulary, or to the shopper's own wording inside a negated sentence
- * ("almond oil is not listed"). On top of that:
+ * that is about the listing ("almond oil is not listed"). On top of that:
  *
  *   - claim words (vegan, shipping, refund, safe, ...) must appear in the
  *     record itself, so "Yes, it is vegan" fails even though the shopper asked
  *     about vegan;
  *   - "X-free" statements must be backed by a free-from statement in the
  *     record, so "it is fragrance-free" fails for a product that lists Parfum;
+ *   - a negated sentence that is not about the listing is read as a claim of
+ *     absence, so "it does not contain nuts" and "there are no tree nuts in
+ *     this product" fail while "tree nuts are not listed in the ingredient
+ *     list" passes. Saying that something is absent is an inference the
+ *     record cannot support, and on a product that lists sweet almond oil it
+ *     is simply wrong;
  *   - currency symbols and units fail, because the catalog has no currency.
  *
  * A failed check does not repair the draft. The reply becomes the exact
@@ -71,9 +78,14 @@ interface SupportContext {
   /** A first name the shopper introduced themselves with ("Hi, I'm Sarah"). */
   nameForms: Set<string>;
   negated: boolean;
+  /**
+   * The negated sentence may echo the shopper's wording: it is about what the
+   * listing says, or it is a modal ("it does not have to be used every day").
+   */
+  negatedListing: boolean;
 }
 
-type TokenVerdict = "supported" | "claim" | "unsupported";
+type TokenVerdict = "supported" | "claim" | "absence" | "unsupported";
 
 const ABSTENTION_NORMALIZED = normalizeForMatch(UNANSWERABLE_REPLY);
 
@@ -87,8 +99,10 @@ const SOFT_REFUSAL_PATTERNS = [
 ];
 
 const FREE_FROM_PATTERNS = [
-  // "fragrance-free", "tree nut free"
-  /\b([a-z][a-z0-9]*(?:[ -][a-z][a-z0-9]*)?)[ -]free\b/g,
+  // "fragrance-free", "tree nut free". "free from" and "free of" are left to
+  // the next pattern, so the linking verb in "it is free from fragrance" is
+  // not read as the thing that is free.
+  /\b([a-z][a-z0-9]*(?:[ -][a-z][a-z0-9]*)?)[ -]free\b(?!\s+(?:from|of)\b)/g,
   // "free from fragrance", "free of parabens"
   /\bfree (?:from|of) ([a-z0-9][a-z0-9 -]*?)(?=\s*(?:[.,;:!?)]|\band\b|\bor\b|\bbut\b|$))/g,
   // "without beeswax"
@@ -108,6 +122,101 @@ function sentenceIsNegated(sentence: string): boolean {
   return tokenize(sentence).some((token) =>
     tokenForms(token).some((form) => NEGATION_CUES.has(form)),
   );
+}
+
+/** True when the sentence is about what the listing or the record says. */
+function sentenceIsAboutListing(sentence: string): boolean {
+  return tokenize(sentence).some((token) =>
+    tokenForms(token).some((form) => LISTING_CUES.has(form)),
+  );
+}
+
+/**
+ * "It does not have to be used every day" negates an obligation, not the
+ * presence of something, so it is not a claim of absence.
+ */
+const MODAL_NEGATION =
+  /\b(?:does|do|did|doesn't|don't|didn't)\s+not\s+(?:have|need)\s+to\b|\b(?:doesn't|don't)\s+(?:have|need)\s+to\b/i;
+
+/**
+ * Ways of saying that something is not in the product. The capture group is
+ * the thing said to be absent. Only sentences that are not about the listing
+ * reach this, so "the product details do not contain an allergen statement"
+ * is never matched here. "use" is left out so that "do not use on broken
+ * skin" stays a usage instruction.
+ */
+const ABSENCE_CLAIM_PATTERNS = [
+  /\b(?:does|do|did|doesn't|don't|didn't)\s+(?:not\s+)?(?:contain|have|include|carry|feature)\b(?!\s+to\b)\s+([^.,;!?]*)/gi,
+  /\b(?:there\s+(?:is|are|was|were)|there's)\s+no\s+([^.,;!?]*)/gi,
+  /\b(?:has|have|had)\s+no\s+([^.,;!?]*)/gi,
+  /\b(?:is|are|was|were|isn't|aren't|wasn't|weren't)\s+not\s+(?:in|inside|within|part of)\s+(?:it|this|them|there)\b/gi,
+  /\bnot\s+present\b/gi,
+  /\babsent\s+from\s+(?:it|this|the product)\b/gi,
+];
+
+interface RecordBacking {
+  /** Every record token, singularized, joined with spaces. */
+  text: string;
+  /** The same, one string per record sentence. */
+  sentences: string[];
+}
+
+function buildRecordBacking(evidenceText: string): RecordBacking {
+  return {
+    text: tokenize(evidenceText).map(singularize).join(" "),
+    sentences: splitSentences(evidenceText).map((sentence) =>
+      tokenize(sentence).map(singularize).join(" "),
+    ),
+  };
+}
+
+/**
+ * True when the record itself states that the term is absent: "fragrance
+ * free", "free from fragrance", "without fragrance", "no fragrance", or a
+ * list such as "Free from fragrance and essential oils".
+ */
+function recordSupportsFreeFrom(backing: RecordBacking, term: string): boolean {
+  const tokens = tokenize(term).map(singularize);
+  if (tokens.length === 0 || tokens.length > 3) return false;
+  const phrase = tokens.join(" ");
+  const direct = [
+    `${phrase} free`,
+    `free from ${phrase}`,
+    `free of ${phrase}`,
+    `without ${phrase}`,
+    `no ${phrase}`,
+    `zero ${phrase}`,
+  ].some((candidate) => backing.text.includes(candidate));
+  if (direct) return true;
+
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const listPattern = new RegExp(`\\b(?:free (?:from|of)|without|no|zero)\\b.*?\\b${escaped}\\b`);
+  return backing.sentences.some((sentence) => listPattern.test(sentence));
+}
+
+/**
+ * Sentences that assert the absence of something from the product without the
+ * record stating it. This catches wording the word check cannot: "it does not
+ * contain tree nuts" passes the word check when the record mentions tree nuts
+ * in a facility statement, and "it does not contain fragrance" when the
+ * record lists Parfum. An absence the record does state ("Free from fragrance
+ * and essential oils.") is allowed.
+ */
+function findUnsupportedAbsenceClaims(sentence: string, backing: RecordBacking): string[] {
+  const flagged: string[] = [];
+  for (const pattern of ABSENCE_CLAIM_PATTERNS) {
+    pattern.lastIndex = 0;
+    for (const match of sentence.matchAll(pattern)) {
+      const whole = normalizeForMatch(match[0]);
+      const object = match[1] ?? "";
+      const candidates = [object, ...object.split(/[ -]/).filter(Boolean)];
+      const backed =
+        object.length > 0 &&
+        candidates.some((candidate) => recordSupportsFreeFrom(backing, candidate));
+      if (!backed && !flagged.includes(whole)) flagged.push(whole);
+    }
+  }
+  return flagged;
 }
 
 const SELF_INTRODUCTION =
@@ -144,7 +253,10 @@ function classifyToken(token: string, context: SupportContext): TokenVerdict {
 
   if (isNumericToken(token)) {
     if (context.productNumbers.has(token)) return "supported";
-    if (context.negated && context.questionNumbers.has(token)) return "supported";
+    if (context.questionNumbers.has(token)) {
+      if (!context.negated) return "unsupported";
+      return context.negatedListing ? "supported" : "absence";
+    }
     return "unsupported";
   }
 
@@ -153,13 +265,16 @@ function classifyToken(token: string, context: SupportContext): TokenVerdict {
   if (compound?.[1] && compound[2]) {
     const number = compound[1];
     const unitForms = tokenForms(compound[2]);
-    const numberOk =
-      context.productNumbers.has(number) ||
-      (context.negated && context.questionNumbers.has(number));
     const unitOk = unitForms.some(
       (form) => context.productForms.has(form) || GENERIC_WORDS.has(form),
     );
-    return numberOk && unitOk ? "supported" : "unsupported";
+    if (!unitOk) return "unsupported";
+    if (context.productNumbers.has(number)) return "supported";
+    if (context.questionNumbers.has(number)) {
+      if (!context.negated) return "unsupported";
+      return context.negatedListing ? "supported" : "absence";
+    }
+    return "unsupported";
   }
 
   // "2nd ingredient"
@@ -169,26 +284,13 @@ function classifyToken(token: string, context: SupportContext): TokenVerdict {
   }
 
   if (inSet(CLAIM_TERMS as Set<string>)) return "claim";
-  if (context.negated && inSet(context.questionForms)) return "supported";
+  if (context.negated && inSet(context.questionForms)) {
+    return context.negatedListing ? "supported" : "absence";
+  }
   return "unsupported";
 }
 
-function recordSupportsFreeFrom(recordTokens: string[], term: string): boolean {
-  const tokens = tokenize(term).map(singularize);
-  if (tokens.length === 0 || tokens.length > 3) return false;
-  const phrase = tokens.join(" ");
-  const record = recordTokens.join(" ");
-  return [
-    `${phrase} free`,
-    `free from ${phrase}`,
-    `free of ${phrase}`,
-    `without ${phrase}`,
-    `no ${phrase}`,
-    `zero ${phrase}`,
-  ].some((candidate) => record.includes(candidate));
-}
-
-function findUnsupportedFreeFrom(draft: string, recordTokens: string[]): string[] {
+function findUnsupportedFreeFrom(draft: string, backing: RecordBacking): string[] {
   const flagged: string[] = [];
 
   for (const sentence of splitSentences(draft)) {
@@ -202,7 +304,7 @@ function findUnsupportedFreeFrom(draft: string, recordTokens: string[]): string[
         const words = captured.split(/[ -]/).filter(Boolean);
         const candidates = [captured, ...words];
         const supported = candidates.some((candidate) =>
-          recordSupportsFreeFrom(recordTokens, candidate),
+          recordSupportsFreeFrom(backing, candidate),
         );
         if (!supported && !flagged.includes(whole)) flagged.push(whole);
       }
@@ -274,6 +376,7 @@ export function checkGrounding({
   if (containsAbstentionPhrase(normalized)) return fail("abstention_phrase", []);
   if (looksLikeSoftRefusal(normalized)) return fail("soft_refusal", []);
 
+  const backing = buildRecordBacking(evidenceText);
   const context: SupportContext = {
     productForms,
     productNumbers: extractNumbers(evidenceText),
@@ -282,22 +385,34 @@ export function checkGrounding({
     ingredientForms,
     nameForms: findIntroducedNames(question, aliasIndex),
     negated: false,
+    negatedListing: false,
   };
 
   const claims = new Set<string>();
+  const absences = new Set<string>();
   const terms = new Set<string>();
   for (const sentence of splitSentences(normalized)) {
     context.negated = sentenceIsNegated(sentence);
+    context.negatedListing =
+      context.negated && (sentenceIsAboutListing(sentence) || MODAL_NEGATION.test(sentence));
     for (const token of tokenize(sentence)) {
       const verdict = classifyToken(token, context);
       if (verdict === "claim") claims.add(token);
+      else if (verdict === "absence") absences.add(token);
       else if (verdict === "unsupported") terms.add(token);
+    }
+    if (context.negated && !context.negatedListing) {
+      for (const phrase of findUnsupportedAbsenceClaims(sentence, backing)) {
+        absences.add(phrase);
+      }
     }
   }
 
-  if (claims.size > 0) return fail("unsupported_claim", [...claims, ...terms]);
+  if (claims.size > 0) return fail("unsupported_claim", [...claims, ...absences, ...terms]);
 
-  const freeFrom = findUnsupportedFreeFrom(normalized, tokenize(evidenceText).map(singularize));
+  if (absences.size > 0) return fail("absence_claim", [...absences, ...terms]);
+
+  const freeFrom = findUnsupportedFreeFrom(normalized, backing);
   if (freeFrom.length > 0) return fail("unsupported_free_from", freeFrom);
 
   const currency = findUnsupportedCurrency(normalized, productForms);

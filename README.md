@@ -40,7 +40,7 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (123 tests, no network) |
+| `npm test` | Vitest suite (134 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
@@ -90,8 +90,8 @@ question ──▶ sanitize ──▶ resolve product ──▶ retrieve evidenc
 6. **Grounding check** (`lib/guardrails/grounding-check.ts`). Every word of the
    draft must trace back to the record, to a catalog common name for a listed
    ingredient, to a generic reply word, or to the shopper's own wording inside a
-   negated sentence. A failed check replaces the draft with the exact fallback
-   sentence. It never repairs a draft.
+   negated sentence that is about the listing. A failed check replaces the draft
+   with the exact fallback sentence. It never repairs a draft.
 
 ### Grounding rules
 
@@ -102,10 +102,40 @@ question ──▶ sanitize ──▶ resolve product ──▶ retrieve evidenc
   `lib/ingredients/alias-index.ts` is built from the file. A name the catalog never
   prints (`retinol`, `argan oil`) stays unresolved.
 - An absent ingredient is reported as "not listed", never as "does not contain".
+  The grounding check enforces this: a negated sentence may echo the shopper's
+  wording only when it is about the listing, so "tree nuts are not listed in the
+  ingredient list" passes while "it does not contain tree nuts" and "there are
+  no tree nuts in this product" become the fallback sentence. The only exception
+  is an absence the record itself states, for example "Free from fragrance and
+  essential oils."
 - "X-free" statements need a free-from statement in the record.
 - Prices are quoted without a currency unit because the data has none.
 - Safety, suitability, shipping, returns, stock, certification and origin are
   never asserted.
+
+### Blank allergen statements
+
+Six of the 40 products have an empty `allergen_statement`, including `DSP-001`
+Calendula Healing Balm. The value is stored as `null`, sent to the model as
+`Allergen statement: Not provided` and shown in the UI as "Not provided in the
+catalog." There is no canned reply for it. What the shopper gets depends on the
+question:
+
+| Shopper asks | What happens |
+| --- | --- |
+| "is it made in a facility that handles tree nuts?" | The pre-flight guard refuses. The record is silent, so the reply is the exact fallback sentence and no model call is made. |
+| "does it contain tree nuts?", "is this safe for a nut allergy?", "does it have an allergen statement?" | The model is called with the ingredient list and the note "No allergen statement is provided for this product." |
+
+The grounding check then decides what can be sent:
+
+- **Kept:** listing the ingredients and saying that the product details do not
+  include an allergen statement; naming a listed ingredient, for example "it
+  contains sweet almond oil, listed as Prunus Amygdalus Dulcis Oil".
+- **Replaced with the fallback sentence:** safety claims ("safe for people with
+  nut allergies"), "nut-free", facility claims, and any claim that something is
+  not in the product ("it does not contain nuts"). On `DSP-001` that last claim
+  would be false, because the ingredient list includes Prunus Amygdalus Dulcis
+  Oil.
 
 The UI shows the product referenced, the shopper message and the draft reply,
 plus the evidence fields, the guard decisions and the exact prompt.
@@ -290,7 +320,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 123 tests against the real catalog file and a stub model. They
+`npm test` runs 134 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service and
 the API route.
@@ -298,8 +328,12 @@ the API route.
 ## Limitations
 
 - The grounding check is lexical. It catches invented specifics (ingredients,
-  claims, numbers, currency, free-from statements) but does not prove that a
-  sentence is semantically correct. It is a safety net behind the prompt.
+  claims, numbers, currency, free-from statements, claims of absence) but does
+  not prove that a sentence is semantically correct. It is a safety net behind
+  the prompt.
+- A claim of absence that refers to the listing passes the check: "according to
+  the ingredient list, it does not contain nuts" is read as a statement about
+  the list. The prompt's handling notes ask for "not listed" wording.
 - The pre-flight guard uses keyword patterns. A topic phrased in an unusual way
   reaches the model, where the prompt rules and the grounding check still apply.
 - Ingredient common names are limited to what the catalog prints. A shopper's

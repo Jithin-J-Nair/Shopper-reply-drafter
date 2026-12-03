@@ -48,6 +48,101 @@ describe("checkGrounding: drafts that stay inside the record", () => {
   });
 });
 
+describe("checkGrounding: claims of absence", () => {
+  it("fails a draft that says the product does not contain something", async () => {
+    for (const draft of [
+      "It does not contain nuts.",
+      "It does not contain tree nuts.",
+      "There are no tree nuts in this product.",
+      "It has no nuts.",
+    ]) {
+      const decision = await check("DSP-001", "does it contain tree nuts?", draft);
+      expect(decision.passed, draft).toBe(false);
+      expect(decision.reason, draft).toBe("absence_claim");
+    }
+  });
+
+  it("fails on a product that lists sweet almond oil", async () => {
+    const decision = await check("DSP-001", "does it contain tree nuts?", "It does not contain nuts.");
+    expect(decision.reason).toBe("absence_claim");
+    expect(decision.flaggedTerms).toContain("nuts");
+  });
+
+  it("fails a claim that an unlisted ingredient is not in the product", async () => {
+    const decision = await check("DSP-022", "does it contain beeswax?", "It does not contain beeswax.");
+    expect(decision.passed).toBe(false);
+    expect(decision.reason).toBe("absence_claim");
+  });
+
+  it("fails even when the record mentions the allergen only in a facility statement", async () => {
+    const decision = await check(
+      "DSP-021",
+      "does it contain tree nuts?",
+      "It does not contain tree nuts.",
+    );
+    expect(decision.reason).toBe("absence_claim");
+    expect(decision.flaggedTerms).toContain("does not contain tree nuts");
+  });
+
+  it("fails when the record lists the ingredient", async () => {
+    const decision = await check(
+      "DSP-018",
+      "does it contain fragrance?",
+      "It does not contain fragrance.",
+    );
+    expect(decision.reason).toBe("absence_claim");
+  });
+
+  it("passes when the record itself states the absence", async () => {
+    expect((await check("DSP-014", "does it contain fragrance?", "It does not contain fragrance.")).passed).toBe(true);
+    expect((await check("DSP-014", "does it contain fragrance?", "It does not contain essential oils.")).passed).toBe(true);
+    expect((await check("DSP-014", "does it contain fragrance?", "It is free from essential oils.")).passed).toBe(true);
+    expect((await check("DSP-014", "does it contain fragrance?", "It does not contain nuts.")).reason).toBe(
+      "absence_claim",
+    );
+  });
+
+  it("keeps the not-listed phrasing", async () => {
+    for (const draft of [
+      "Tree nuts are not listed in the ingredient list.",
+      "The ingredient list does not include tree nuts.",
+      "The product details do not say whether it contains tree nuts.",
+    ]) {
+      const decision = await check("DSP-001", "does it contain tree nuts?", draft);
+      expect(decision.passed, draft).toBe(true);
+    }
+  });
+
+  it("keeps statements about a missing allergen statement", async () => {
+    for (const draft of [
+      "This product does not have an allergen statement.",
+      "There is no allergen statement for this product.",
+      "The product details do not include an allergen statement.",
+    ]) {
+      const decision = await check("DSP-001", "does it have an allergen statement?", draft);
+      expect(decision.passed, draft).toBe(true);
+    }
+  });
+
+  it("fails a claim that a size is not available, and keeps the listed size", async () => {
+    expect((await check("DSP-009", "do you have it in 60ml?", "We do not have it in 60ml.")).reason).toBe(
+      "absence_claim",
+    );
+    expect(
+      (await check("DSP-009", "do you have it in 60ml?", "The size listed is 4.5 g, not 60ml.")).passed,
+    ).toBe(true);
+  });
+
+  it("allows a negated sentence that is not a claim of absence", async () => {
+    const decision = await check(
+      "DSP-001",
+      "do I need to use it every day?",
+      "It does not have to be used every day.",
+    );
+    expect(decision.passed).toBe(true);
+  });
+});
+
 describe("checkGrounding: drafts that leave the record", () => {
   it("fails a certification claim", async () => {
     const decision = await check("DSP-022", "is it vegan?", "Yes, it is vegan.");
