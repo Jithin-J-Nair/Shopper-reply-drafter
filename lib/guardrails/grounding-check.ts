@@ -132,11 +132,12 @@ function sentenceIsAboutListing(sentence: string): boolean {
 }
 
 /**
- * "It does not have to be used every day" negates an obligation, not the
- * presence of something, so it is not a claim of absence.
+ * "It does not have to be used every day" and "there is no need to use it
+ * every day" negate an obligation, not the presence of something, so they are
+ * not claims of absence.
  */
 const MODAL_NEGATION =
-  /\b(?:does|do|did|doesn't|don't|didn't)\s+not\s+(?:have|need)\s+to\b|\b(?:doesn't|don't)\s+(?:have|need)\s+to\b/i;
+  /\b(?:does|do|did|doesn't|don't|didn't)\s+not\s+(?:have|need)\s+to\b|\b(?:doesn't|don't)\s+(?:have|need)\s+to\b|\bno need to\b/i;
 
 /**
  * Ways of saying that something is not in the product. The capture group is

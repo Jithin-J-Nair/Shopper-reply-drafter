@@ -134,12 +134,24 @@ describe("checkGrounding: claims of absence", () => {
   });
 
   it("allows a negated sentence that is not a claim of absence", async () => {
+    for (const draft of [
+      "It does not have to be used every day.",
+      "You do not need to use it every day.",
+      "There is no need to use it every day.",
+    ]) {
+      const decision = await check("DSP-001", "do I need to use it every day?", draft);
+      expect(decision.passed, draft).toBe(true);
+    }
+  });
+
+  it("replaces a negated instruction the record does not contain", async () => {
     const decision = await check(
       "DSP-001",
-      "do I need to use it every day?",
-      "It does not have to be used every day.",
+      "can I use it on broken skin?",
+      "Do not use on broken skin.",
     );
-    expect(decision.passed).toBe(true);
+    expect(decision.passed).toBe(false);
+    expect(decision.reason).toBe("absence_claim");
   });
 });
 
