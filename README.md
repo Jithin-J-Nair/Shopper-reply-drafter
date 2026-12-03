@@ -1,0 +1,306 @@
+# Shopper Reply Drafter
+
+Drafts merchant-ready replies to Shopify Inbox shopper questions using **only** the
+attached product catalog. If the answer is not in the product record, the draft is
+exactly:
+
+```
+I can't find that information in the product details provided.
+```
+
+The app is a Next.js App Router project in TypeScript. It uses the Vercel AI SDK
+with the OpenRouter provider for generation.
+
+## Quick start
+
+Requirements: Node.js 20.19 or newer and an OpenRouter API key.
+
+```bash
+npm install
+cp .env.example .env.local      # then add your key
+npm run dev                     # http://localhost:3000
+```
+
+`.env.local`:
+
+```bash
+OPENROUTER_API_KEY=sk-or-...
+```
+
+Without a key the app still starts. Product resolution, evidence retrieval, the
+prompt and the pre-flight guard all work, and the UI's **Dry run** option shows
+them without calling a model. A live request without a key returns HTTP 503 with
+`missing_api_key`.
+
+### Scripts
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Development server |
+| `npm run build` / `npm start` | Production build and server |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm run lint` | ESLint |
+| `npm test` | Vitest suite (123 tests, no network) |
+| `npm run analyze:data` | Dataset analysis printed to the terminal |
+| `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
+| `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
+
+## Environment variables
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `OPENROUTER_API_KEY` | for live drafts | none | OpenRouter key |
+| `OPENROUTER_MODEL` | no | `openai/gpt-4o-mini` | Model id |
+| `OPENROUTER_BASE_URL` | no | `https://openrouter.ai/api/v1` | API base URL |
+| `OPENROUTER_APP_TITLE` | no | `Shopper Reply Drafter` | Sent as `X-Title` |
+| `OPENROUTER_APP_URL` | no | none | Sent as `HTTP-Referer` |
+| `PREFLIGHT_GUARD` | no | `on` | `off` disables the pre-flight refusal |
+| `GROUNDING_CHECK` | no | `on` | `off` disables the post-generation check |
+| `PROMPT_APPENDIX` | no | `on` | `off` sends the brief's template with nothing appended |
+
+The three toggles exist so evaluations can measure the raw model against the
+guarded pipeline.
+
+## How a draft is produced
+
+```
+question ──▶ sanitize ──▶ resolve product ──▶ retrieve evidence ──▶ build prompt
+                                                                     │
+                 draft ◀── grounding check ◀── model (OpenRouter) ◀──┤
+                                                                     │
+                      exact fallback sentence ◀── pre-flight guard ◀──┘
+```
+
+1. **Resolve the product** (`lib/retrieval/product-resolution.ts`). An explicit
+   product id wins, then an id, handle or title written in the question, then a
+   keyword score. When the match is not clear the service returns
+   `needs_product` with candidates instead of guessing.
+2. **Retrieve evidence** (`lib/retrieval/evidence.ts`). The full record is always
+   sent, so retrieval can never hide the answer. It adds the fields that matter
+   for the question and, for ingredient questions, which listed ingredient (if
+   any) the shopper's wording refers to.
+3. **Build the prompt** (`lib/prompt/`). The brief's template is rendered
+   verbatim; the instructions become the system message and the product data,
+   question and `Draft Reply:` cue become the user message.
+4. **Pre-flight guard** (`lib/guardrails/preflight.ts`). Shipping, returns, stock,
+   certifications, pregnancy, shelf life, origin and facility questions are
+   refused without a model call when the record is silent on the topic.
+5. **Generate** (`lib/llm/openrouter.ts`). Temperature 0, 400 output tokens, one
+   retry, 30 second timeout.
+6. **Grounding check** (`lib/guardrails/grounding-check.ts`). Every word of the
+   draft must trace back to the record, to a catalog common name for a listed
+   ingredient, to a generic reply word, or to the shopper's own wording inside a
+   negated sentence. A failed check replaces the draft with the exact fallback
+   sentence. It never repairs a draft.
+
+### Grounding rules
+
+- Only the fields in `data/catalog/product-pages.csv` are facts. Nothing is
+  inferred from world knowledge.
+- Common names come only from the catalog's own parenthetical names, for example
+  `Butyrospermum Parkii (Shea) Butter` or `Tocopherol (Vitamin E)`. The index in
+  `lib/ingredients/alias-index.ts` is built from the file. A name the catalog never
+  prints (`retinol`, `argan oil`) stays unresolved.
+- An absent ingredient is reported as "not listed", never as "does not contain".
+- "X-free" statements need a free-from statement in the record.
+- Prices are quoted without a currency unit because the data has none.
+- Safety, suitability, shipping, returns, stock, certification and origin are
+  never asserted.
+
+The UI shows the product referenced, the shopper message and the draft reply,
+plus the evidence fields, the guard decisions and the exact prompt.
+
+## Prompt template
+
+`lib/prompt/template.ts` holds the template verbatim:
+
+```
+You are a Shopify Inbox assistant helping merchants answer shopper questions.
+
+You must ONLY use information contained in the provided product data.
+
+Rules:
+
+1. Never invent facts.
+
+2. Never assume information.
+
+3. Never use outside knowledge.
+
+4. If information is unavailable respond exactly:
+
+'I can't find that information in the product details provided.'
+
+5. Keep replies concise and professional.
+
+6. Prioritize factual accuracy over completeness.
+
+Product Information:
+
+{productData}
+
+Shopper Question:
+
+{question}
+
+Draft Reply:
+```
+
+With `PROMPT_APPENDIX=on` (the default) six handling notes are appended to the
+instructions. They cover INCI names, "not listed" phrasing, safety wording, the
+missing currency unit and reply format. They do not change the rules. A test
+asserts that the template matches the text above character for character.
+
+## Dataset analysis
+
+Reproduce everything in this section with `npm run analyze:data`.
+
+### Catalog: `data/catalog/product-pages.csv`
+
+Columns: `product_id, product_handle, title, product_type, vendor, price, size,
+description, ingredient_list, allergen_statement, usage_instructions, page_url,
+last_updated`.
+
+- 40 products, `DSP-001` to `DSP-040`, unique handles.
+- Product types: Balm 6, Serum 5, Moisturizer 5, Lip Balm 4, Cleanser 4, Body Oil
+  4, Sunscreen 4, Mask 3, Toner 3, Gift Set 2.
+- `price` runs from 8.00 to 52.00 with no currency symbol or currency column.
+- `size` is in g or ml; the two gift sets list their items.
+- `allergen_statement` is empty for 6 products.
+- `ingredient_list` has 94 distinct listings, 89 distinct INCI names and 34
+  common names given in parentheses.
+- Quoted fields contain commas in every row, so the file is read with an RFC 4180
+  parser (`lib/csv.ts`).
+
+### Inbox log: `data/inbox/shopper-questions.csv`
+
+Columns: `question_id, product_id, chat_received_at, shopper_first_name,
+question_text, question_category, ingredient_mentioned, answerable_from_page,
+expected_answer_note`.
+
+- 120 questions: ingredient 38, allergen 27, other 25, usage 16, size_price 14.
+- Every `product_id` exists in the catalog. Five products have no question:
+  `DSP-028`, `DSP-030`, `DSP-032`, `DSP-034`, `DSP-037`.
+
+### The log's labels are not ground truth
+
+`answerable_from_page` and `expected_answer_note` were written against a
+different catalog than this snapshot. They are kept as source labels and are
+never used to decide an answer.
+
+- 53 questions name a product type that the referenced row is not (Q-002 asks
+  about a "body butter" on `DSP-007`, which is a lip balm).
+- 44 questions use an `ingredient_mentioned` that is not in the product's
+  ingredient list.
+- 15 notes cite a size the `size` field does not have and 3 cite a price the
+  `price` field does not have.
+- 12 notes claim usage or free-from text the record does not contain (for
+  example "twice daily", "patch test", "paraben-free").
+
+The catalog is the only source of truth. Where a label and the record disagree,
+the record wins and the UI shows a mismatch warning when the shopper's wording
+names another product type.
+
+## Evaluation
+
+`npm run eval:dry` runs all 120 questions through resolution, retrieval and the
+pre-flight guard without a model call. Current result:
+
+| Outcome | Questions |
+| --- | --- |
+| Would call the model | 85 |
+| Refused by the pre-flight guard | 35 |
+
+Pre-flight refusals by topic: pregnancy 6, shipping 6, certification 6, stock 5,
+returns 5, shelf life 3, facility 3, children 1.
+
+Against the source labels: 31 questions labelled unanswerable are refused, and 4
+labelled answerable are refused (Q-039 vegan, Q-074 facility, Q-079 shipping,
+Q-096 facility). In each of those four the record is silent on the topic. Twelve
+questions labelled unanswerable go to the model because the record does contain
+the answer.
+
+`npm run eval` adds a model call per question and writes one JSONL record per
+question to `evals/results/`. Each record holds the draft, the guard decisions,
+the supporting fields and the source label, which is what later scoring needs:
+
+- **Hallucination rate**: share of drafts with a failed grounding check, or a
+  draft that asserts something outside the record.
+- **Groundedness**: share of drafts whose wording is supported by the record
+  (`supporting_fields` is non-empty and no term was flagged).
+- **Send-readiness**: share of drafts a merchant could send unchanged; a
+  fallback sentence counts as send-ready only when the record really lacks the
+  answer.
+
+Options: `--limit <n>`, `--ids Q-001,Q-002`, `--concurrency <n>`, `--out <path>`.
+
+No live model run has been performed in this environment because no OpenRouter
+key is available here. The model path is exercised in tests with a stub
+generator.
+
+## API
+
+`POST /api/draft`
+
+```json
+{ "question": "Does it contain beeswax?", "productId": "DSP-022", "dryRun": false }
+```
+
+`productId` is optional; omit it to detect the product from the question.
+
+| HTTP | When |
+| --- | --- |
+| 200 | `answered`, `unanswerable`, `needs_product`, `dry_run` |
+| 400 | Malformed body, empty question, question over 2000 characters, unknown product id |
+| 503 | No `OPENROUTER_API_KEY` |
+| 502 | The model provider failed |
+| 500 | Anything else |
+
+The response includes `status`, `draft`, `product`, `resolution`, `evidence`,
+`guard` (pre-flight, grounding, mismatch), `model`, `prompt` and `error`.
+
+## Project structure
+
+```
+app/
+  api/draft/route.ts      POST /api/draft
+  layout.tsx, page.tsx    App Router shell; the page loads the data files
+  globals.css
+components/               UI: workbench, product card, draft panel, evidence,
+                          guard report, prompt preview
+lib/
+  catalog/                CSV schemas, loaders, record serializer
+  ingredients/            catalog-derived ingredient alias index
+  retrieval/              product resolution, evidence retrieval
+  prompt/                 template and prompt builder
+  llm/                    OpenRouter service behind a small GenerateFn interface
+  guardrails/             pre-flight guard, grounding check, word lists
+  draft-service.ts        orchestration with injectable dependencies
+  config.ts, csv.ts, text.ts
+types/                    product, inbox, draft
+data/
+  catalog/product-pages.csv
+  inbox/shopper-questions.csv
+scripts/                  analyze-data.ts, run-eval.ts
+tests/                    Vitest suite
+```
+
+The CSV files are read from disk at request time and cached in the process, so
+replacing the snapshot only needs a server restart.
+
+## Tests
+
+`npm test` runs 123 tests against the real catalog file and a stub model. They
+cover the CSV parser, catalog validation, alias resolution, product resolution,
+evidence selection, the prompt template, both guardrails, the draft service and
+the API route.
+
+## Limitations
+
+- The grounding check is lexical. It catches invented specifics (ingredients,
+  claims, numbers, currency, free-from statements) but does not prove that a
+  sentence is semantically correct. It is a safety net behind the prompt.
+- The pre-flight guard uses keyword patterns. A topic phrased in an unusual way
+  reaches the model, where the prompt rules and the grounding check still apply.
+- Ingredient common names are limited to what the catalog prints. A shopper's
+  synonym that the catalog does not use is treated as a separate, unlisted name.
