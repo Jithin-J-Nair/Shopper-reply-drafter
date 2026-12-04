@@ -1,0 +1,81 @@
+name: Stage 2 probe
+
+# Temporary: finds out why the judge calls were refused on the full run. It
+# reports the key's credit state and how a handful of spaced-out model calls
+# are answered.
+on:
+  push:
+    branches:
+      - arena/b94bdfe7-shopper-reply-drafter
+    paths:
+      - ".github/workflows/stage2-probe.yml"
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Diagnose the judge refusals
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          set +e
+          fail() { echo "::error title=Stage 2 probe::$1"; exit 1; }
+          : > /tmp/summary.txt
+          log() { echo "$*" >> /tmp/summary.txt; echo "$*"; }
+
+          key_state() {
+            curl -s --max-time 30 https://openrouter.ai/api/v1/key -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+              | jq -c '.data | {usage, limit, limit_remaining, is_free_tier}' 2>/dev/null
+          }
+          credits_state() {
+            curl -s --max-time 30 https://openrouter.ai/api/v1/credits -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+              | jq -c '.data // .' 2>/dev/null
+          }
+          call() {
+            local model="$1" max="$2" label="$3"
+            local body
+            body=$(jq -n --arg model "$model" --argjson max "$max" '{
+              model: $model, max_tokens: $max, temperature: 0,
+              messages: [{role: "user", content: ("Reply with the single word PASS. " + ("Product page data: Rosa Canina Seed Oil, Tocopherol, Glycerin, Aqua. " * 120))}]
+            }')
+            local response status text
+            response=$(curl -s --max-time 60 -w '\n%{http_code}' https://openrouter.ai/api/v1/chat/completions \
+              -H "Authorization: Bearer $OPENROUTER_API_KEY" -H 'Content-Type: application/json' -d "$body")
+            status="${response##*$'\n'}"
+            text="${response%$'\n'*}"
+            log "$(date -u +%H:%M:%S) $label model=$model status=$status $(echo "$text" | jq -c 'if .error then {error: .error.message} else {content: .choices[0].message.content, usage: .usage} end' 2>/dev/null | head -c 420)"
+          }
+
+          log "key: $(key_state)"
+          log "credits: $(credits_state)"
+          call openai/gpt-4o-mini 8 "A"
+          call anthropic/claude-sonnet-4.5 400 "B"
+          sleep 20
+          log "key: $(key_state)"
+          call anthropic/claude-sonnet-4.5 400 "C"
+          sleep 40
+          log "key: $(key_state)"
+          call anthropic/claude-sonnet-4.5 400 "D"
+          call openai/gpt-4.1-mini 400 "E"
+          call google/gemini-2.5-flash-lite 400 "F"
+          call anthropic/claude-sonnet-4.5 400 "G"
+          log "key: $(key_state)"
+          log "credits: $(credits_state)"
+
+          jq -n --rawfile summary /tmp/summary.txt \
+            '{name: "Stage 2 probe", head_sha: env.SHA, status: "completed", conclusion: "neutral", output: {title: "Stage 2 probe", summary: $summary, text: ""}}' \
+            > /tmp/payload.json
+          CREATED=$(gh api --method POST "repos/$REPO/check-runs" --input /tmp/payload.json --jq '.id' 2>&1) \
+            || fail "check run create failed: $CREATED"
+          echo "created check run: $CREATED"
