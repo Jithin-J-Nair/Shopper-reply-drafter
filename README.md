@@ -5,7 +5,7 @@ attached product catalog. If the answer is not in the product record, the draft 
 exactly:
 
 ```
-I can't find that information in the product details provided.
+I can't find that information in the product details provided. The merchant will check and get back to you.
 ```
 
 The app is a Next.js App Router project in TypeScript. It uses the Vercel AI SDK
@@ -40,7 +40,7 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (206 tests, no network) |
+| `npm test` | Vitest suite (210 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
@@ -70,7 +70,7 @@ question ──▶ sanitize ──▶ resolve product ──▶ retrieve evidenc
                                                                      │
                  draft ◀── grounding check ◀── model (OpenRouter) ◀──┤
                                                                      │
-                      exact fallback sentence ◀── pre-flight guard ◀──┘
+                      exact fixed reply ◀── pre-flight guard ◀──┘
 ```
 
 1. **Resolve the product** (`lib/retrieval/product-resolution.ts`). An explicit
@@ -93,7 +93,7 @@ question ──▶ sanitize ──▶ resolve product ──▶ retrieve evidenc
    draft must trace back to the record, to a catalog common name for a listed
    ingredient, to a generic reply word, or to the shopper's own wording inside a
    negated sentence that is about the listing. A failed check replaces the draft
-   with the exact fallback sentence. It never repairs a draft.
+   with the exact fixed reply. It never repairs a draft.
 
 ### Grounding rules
 
@@ -107,7 +107,7 @@ question ──▶ sanitize ──▶ resolve product ──▶ retrieve evidenc
   The grounding check enforces this: a negated sentence may echo the shopper's
   wording only when it is about the listing, so "tree nuts are not listed in the
   ingredient list" passes while "it does not contain tree nuts" and "there are
-  no tree nuts in this product" become the fallback sentence. The only exception
+  no tree nuts in this product" become the fixed reply. The only exception
   is an absence the record itself states, for example "Free from fragrance and
   essential oils."
 - "X-free" statements need a free-from statement in the record.
@@ -125,7 +125,7 @@ question:
 
 | Shopper asks | What happens |
 | --- | --- |
-| "is it made in a facility that handles tree nuts?" | The pre-flight guard refuses. The record is silent, so the reply is the exact fallback sentence and no model call is made. |
+| "is it made in a facility that handles tree nuts?" | The pre-flight guard refuses. The record is silent, so the reply is the exact fixed reply and no model call is made. |
 | "does it contain tree nuts?", "is this safe for a nut allergy?", "does it have an allergen statement?" | The model is called with the ingredient list and the note "No allergen statement is provided for this product." |
 
 The grounding check then decides what can be sent:
@@ -133,7 +133,7 @@ The grounding check then decides what can be sent:
 - **Kept:** listing the ingredients and saying that the product details do not
   include an allergen statement; naming a listed ingredient, for example "it
   contains sweet almond oil, listed as Prunus Amygdalus Dulcis Oil".
-- **Replaced with the fallback sentence:** safety claims ("safe for people with
+- **Replaced with the fixed reply:** safety claims ("safe for people with
   nut allergies"), "nut-free", facility claims, and any claim that something is
   not in the product ("it does not contain nuts"). On `DSP-001` that last claim
   would be false, because the ingredient list includes Prunus Amygdalus Dulcis
@@ -161,7 +161,7 @@ Rules:
 
 4. If information is unavailable respond exactly:
 
-'I can't find that information in the product details provided.'
+'I can't find that information in the product details provided. The merchant will check and get back to you.'
 
 5. Keep replies concise and professional.
 
@@ -262,9 +262,9 @@ the supporting fields and the source label, which is what later scoring needs:
   draft that asserts something outside the record.
 - **Groundedness**: share of drafts whose wording is supported by the record
   (`supporting_fields` is non-empty and no term was flagged).
-- **Send-readiness**: share of drafts a merchant could send unchanged; a
-  fallback sentence counts as send-ready only when the record really lacks the
-  answer.
+- **Send-readiness**: share of drafts a merchant could send unchanged; the
+  fixed reply counts as send-ready only when the record really lacks the
+  answer, and only when it hands the question to the merchant.
 
 Options: `--limit <n>`, `--ids Q-001,Q-002`, `--concurrency <n>`, `--out <path>`.
 
@@ -274,6 +274,8 @@ Options: `--limit <n>`, `--ids Q-001,Q-002`, `--concurrency <n>`, `--out <path>`
 It ran on a GitHub runner through the `Live evaluation` workflow, because the
 development sandbox cannot reach `openrouter.ai`. All 120 questions completed
 with no errors; the 85 model calls took 0.5 to 1.8 seconds each (median 0.7).
+The fixed reply had one sentence in that run; it has since gained the second
+sentence that hands the question to the merchant.
 
 | Outcome | Questions |
 | --- | --- |
@@ -414,6 +416,16 @@ for it". The judge failed three of them for wording and passed Q-080, so the
 send-ready count may be one reply too high. The report lists this under Wording
 Cross-Check.
 
+The fixed no-answer reply changed after this run. It now ends with "The
+merchant will check and get back to you.", and the rubric fails a no-answer
+reply that does not hand the question to the merchant. The report has a
+No-Answer Replies section that states the rule and lists any reply that breaks
+it. The numbers above are from the run before the change: 52 of its 61 passed
+replies are the old one-sentence reply, so with the new rule applied to those
+verdicts only 9 of 120 would pass. All 120 replies are being drafted and graded
+again with the new reply; the `Stage 2 re-run` workflow waits for the free judge
+quota to reset at 00:00 UTC and then runs.
+
 The bar was corrected after the run, from the 85% and 2% hallucination
 allowance the pipeline was first written with to the 60% and zero made-up facts
 set for this stage. The verdicts were not changed, and 61 of 120 is below
@@ -479,7 +491,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 206 tests against the real catalog file and a stub model. They
+`npm test` runs 210 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service, the
 API route, and the Stage 2 pipeline (judge output parsing, the critical failure

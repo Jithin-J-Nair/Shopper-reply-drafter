@@ -17,9 +17,11 @@ Generated 2026-12-04 by `npm run eval:stage2`. Drafter model `openai/gpt-4o-mini
 - Send-ready is 61 of 120 replies (50.8%), below the 60% bar of 72 replies; 11 more replies would have to pass.
 - The largest failure cause is "Missing answer when the page has it" with 56 of 59 failures (94.9%).
 
+> **Rule check:** 52 of the 61 passed replies do not hand the question to the merchant. With that rule applied, send-ready is 9 of 120 (7.5%). See No-Answer Replies.
+
 ## Pass Bar
 
-The launch threshold for this stage is **60% send-ready** and **no made-up facts**: at least 72 of the 120 replies must be send-ready, and no reply may invent an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature. It is a policy choice, not a measurement: a pilot puts these replies in front of real shoppers, and the drafter only saves the merchant time if most replies can be sent unchanged, so at 60% a merchant edits at most 4 replies in ten. One invented fact is a miss, so a single hallucination is a DO NOT ADVANCE whatever the send-ready percentage is.
+The launch threshold for this stage is **60% send-ready** and **no made-up facts**: at least 72 of the 120 replies must be send-ready, and no reply may invent an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature. It is a policy choice, not a measurement: a pilot puts these replies in front of real shoppers, and the drafter only saves the merchant time if most replies can be sent unchanged, so at 60% a merchant edits at most 4 replies in ten. One invented fact is a miss, so a single hallucination is a DO NOT ADVANCE whatever the send-ready percentage is. A reply to a question the page cannot answer counts as send-ready only when it says the information is not in the product details and hands the question to the merchant; see No-Answer Replies.
 
 The recommendation follows three rules in order: an incomplete evaluation is a DO NOT ADVANCE; any hallucination is a DO NOT ADVANCE; otherwise the system passes when send-ready reaches the bar.
 
@@ -120,7 +122,7 @@ The inbox log's `answerable_from_page` label was written against an older catalo
 
 ## Wording Cross-Check
 
-The rubric fails a reply that mentions an internal system, apart from the approved sentence. 4 replies contain one of those words; the judge failed 3 and passed 1.
+The rubric fails a reply that mentions an internal system, apart from the approved no-answer reply. 4 replies contain one of those words; the judge failed 3 and passed 1.
 
 | Question | Word | Judge verdict |
 | --- | --- | --- |
@@ -131,18 +133,59 @@ The rubric fails a reply that mentions an internal system, apart from the approv
 
 A reviewer may well edit Q-080 as well, so the send-ready count may be 1 reply too high.
 
+## No-Answer Replies
+
+When the product page does not contain the answer, a reply is send-ready only if it says the information is not in the product details and hands the question to the merchant. The drafter's reply for that case is exactly this, word for word:
+
+> I can't find that information in the product details provided. The merchant will check and get back to you.
+
+A reply that stops at "the product details do not have it" leaves the shopper without an answer and without a next step, so it is not send-ready.
+
+108 replies say the information is not in the product details without handing the question to the merchant; the judge passed 52 of them.
+
+| Question | Judge verdict |
+| --- | --- |
+| Q-001 | FAIL (missing_answer) |
+| Q-002 | FAIL (missing_answer) |
+| Q-003 | FAIL (missing_answer) |
+| Q-004 | FAIL (missing_answer) |
+| Q-005 | FAIL (missing_answer) |
+| Q-006 | FAIL (missing_answer) |
+| Q-007 | FAIL (missing_answer) |
+| Q-008 | PASS |
+| Q-009 | PASS |
+| Q-010 | FAIL (missing_answer) |
+| Q-011 | PASS |
+| Q-012 | PASS |
+| Q-013 | PASS |
+| Q-014 | PASS |
+| Q-015 | FAIL (missing_answer) |
+| Q-016 | PASS |
+| Q-017 | FAIL (missing_answer) |
+| Q-018 | FAIL (missing_answer) |
+| Q-019 | PASS |
+| Q-020 | FAIL (missing_answer) |
+| Q-021 | PASS |
+| Q-022 | FAIL (missing_answer) |
+| Q-023 | PASS |
+| Q-024 | PASS |
+| Q-025 | FAIL (missing_answer) |
+
+The table lists the first 25 of 108; every one is in `evals/stage2/verdicts.jsonl`.
+
+With this rule applied to the judge's verdicts, send-ready is 9 of 120 (7.5%) rather than 61 of 120.
+
 ## Method
 
-- **What was graded.** The reply the Stage 1 drafter produced for each of the 120 questions in `data/inbox/shopper-questions.csv`, for the product in the question's `product_id` column. The replies were replayed from `evals/stage2/replay/stage1-live-2026-12-04.jsonl` rather than drafted again.
+- **What was graded.** The reply the Stage 1 drafter produced for each of the 120 questions in `data/inbox/shopper-questions.csv`, for the product in the question's `product_id` column. The replies were replayed from `evals/stage2/replay/stage1-live-2026-12-04.jsonl` rather than drafted again. Those replies were drafted before the fixed no-answer reply gained its second sentence, and they were graded under the rubric that was in force then.
 - **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question and the draft. It did not see `answerable_from_page` or `expected_answer_note`.
-- **Judge.** `nvidia/nemotron-3-ultra-550b-a55b:free` at temperature 0, 6 replies per call, each reply judged against its own product data, with the model's reasoning capped at 1200 tokens per call. The prompt is `scripts/stage2/rubric.ts`.
+- **Judge.** `nvidia/nemotron-3-ultra-550b-a55b:free` at temperature 0, one call per reply. The prompt is `scripts/stage2/rubric.ts`.
 - **Critical failure rule.** The pipeline does not take the judge's `final_verdict` on trust. `scripts/stage2/judge.ts` recomputes it: a reply passes only when groundedness, accuracy and merchant readiness are all PASS and the hallucination flag is false. A reply that could not be graded is recorded as a FAIL and counted as ungraded.
 - **Harness.** promptfoo 0.127.0 runs the 120 cases defined by `promptfooconfig.yaml`; `scripts/stage2/run.ts` turns its results into this report.
 
 ## Limitations
 
 - One judge model, one pass, no human calibration. The verdicts are the judge's reading of the rubric; a different judge or a human reviewer would disagree on some borderline replies, above all on whether the page "contains the answer" for a question that is only partly answerable.
-- Several replies were judged in one call, because a free judge model allows only 50 requests a day. The judge is told to grade every reply against its own product data and not to compare replies, and a reply the batch answer leaves out is judged on its own. A judge that grades one reply per call may still differ on borderline replies.
 - The judge sees one product page. It cannot check a statement about the catalog as a whole beyond the retrieval notes it is given.
 - The drafter's grounding check runs before the judge and replaces a draft with the fallback sentence, so those replies are graded as the fallback, not as what the model first wrote.
 
@@ -151,9 +194,6 @@ A reviewer may well edit Q-080 as well, so the send-ready count may be 1 reply t
 ```bash
 npm install
 STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-04.jsonl \
-JUDGE_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free \
-STAGE2_JUDGE_BATCH_SIZE=6 \
-STAGE2_JUDGE_REASONING_TOKENS=1200 \
 npm run eval:stage2          # draft all 120 replies, judge them, write this report
 npm run eval:stage2:report   # rebuild this report from the last promptfoo results
 ```

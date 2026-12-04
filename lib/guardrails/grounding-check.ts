@@ -7,7 +7,7 @@ import {
   supportedIngredientTokens,
   type AliasIndex,
 } from "@/lib/ingredients/alias-index";
-import { UNANSWERABLE_REPLY } from "@/lib/prompt/template";
+import { UNANSWERABLE_OPENING, UNANSWERABLE_REPLY } from "@/lib/prompt/template";
 import {
   CLAIM_TERMS,
   CURRENCY_SYMBOL_PATTERN,
@@ -54,8 +54,9 @@ import {
  *   - currency symbols and units fail, because the catalog has no currency.
  *
  * A failed check does not repair the draft. The reply becomes the exact
- * fallback sentence and the flagged words are reported, so a hallucination can
- * never reach the merchant as a sendable reply.
+ * fixed reply, deferral to the merchant included, and the flagged words are
+ * reported, so a hallucination can never reach the merchant as a sendable
+ * reply.
  *
  * The check is lexical, so it catches invented specifics rather than proving
  * semantic correctness. It is a safety net behind the prompt, not a
@@ -88,6 +89,8 @@ interface SupportContext {
 type TokenVerdict = "supported" | "claim" | "absence" | "unsupported";
 
 const ABSTENTION_NORMALIZED = normalizeForMatch(UNANSWERABLE_REPLY);
+/** The opening on its own is an abstention too; the reply is then the fixed one, deferral included. */
+const ABSTENTION_OPENING_NORMALIZED = normalizeForMatch(UNANSWERABLE_OPENING);
 
 const SOFT_REFUSAL_PATTERNS = [
   /\bi(?:'m| am) not (?:sure|certain|able)\b/i,
@@ -110,7 +113,11 @@ const FREE_FROM_PATTERNS = [
 ];
 
 export function containsAbstentionPhrase(text: string): boolean {
-  return normalizeForMatch(text).includes(ABSTENTION_NORMALIZED);
+  const normalized = normalizeForMatch(text);
+  return (
+    normalized.includes(ABSTENTION_NORMALIZED) ||
+    normalized.includes(ABSTENTION_OPENING_NORMALIZED)
+  );
 }
 
 function looksLikeSoftRefusal(text: string): boolean {

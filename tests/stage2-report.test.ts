@@ -5,14 +5,16 @@ import {
   completeVerdicts,
   extractVerdicts,
   findInternalWording,
+  findMissingDeferral,
   renderReport,
   summarize,
   type ReportMeta,
 } from "@/scripts/stage2/report";
+import { UNANSWERABLE_DEFERRAL, UNANSWERABLE_REPLY } from "@/lib/prompt/template";
 import { makeProduct } from "./helpers";
 import type { Stage2Case, Stage2Verdict } from "@/scripts/stage2/types";
 
-const FALLBACK = "I can't find that information in the product details provided.";
+const FALLBACK = UNANSWERABLE_REPLY;
 
 function makeCase(index: number, overrides: Partial<Stage2Case> = {}): Stage2Case {
   const questionId = `Q-${String(index).padStart(3, "0")}`;
@@ -400,5 +402,48 @@ describe("findInternalWording", () => {
     expect(report).toContain("## Wording Cross-Check");
     expect(report).toContain("the judge failed 0 and passed 1");
     expect(report).toContain("may be 1 reply too high");
+  });
+});
+
+describe("findMissingDeferral", () => {
+  it("finds a no-answer reply that does not hand the question to the merchant", () => {
+    const findings = findMissingDeferral([
+      makeVerdict(1, { draft: FALLBACK }),
+      makeVerdict(2, { draft: "I can't find that information in the product details provided." }),
+      makeVerdict(3, { draft: "Yes, it contains beeswax." }),
+      makeVerdict(4, { draft: null }),
+    ]);
+    expect(findings.map((finding) => finding.question_id)).toEqual(["Q-002"]);
+  });
+
+  it("is reported with the replies the judge passed", () => {
+    const verdicts = [
+      makeVerdict(1, { draft: "I can't find that information in the product details provided." }),
+      makeVerdict(2, { draft: FALLBACK }),
+    ];
+    const report = renderReport(summarize(verdicts, [makeCase(1), makeCase(2)]), verdicts, META);
+    expect(report).toContain("## No-Answer Replies");
+    expect(report).toContain(`> ${FALLBACK}`);
+    expect(report).toContain("the judge passed 1 of them");
+    expect(report).toContain(UNANSWERABLE_DEFERRAL);
+    expect(report).toContain("send-ready is 1 of 2 (50%) rather than 2 of 2");
+    expect(report).toContain("**Rule check:** 1 of the 2 passed replies does not hand the question to the merchant");
+  });
+
+  it("caps the table of replies without a deferral", () => {
+    const verdicts = Array.from({ length: 30 }, (_, index) =>
+      makeVerdict(index + 1, { draft: "I can't find that information in the product details provided." }),
+    );
+    const cases = verdicts.map((_, index) => makeCase(index + 1));
+    const report = renderReport(summarize(verdicts, cases), verdicts, META);
+    expect(report).toContain("| Q-025 | PASS |");
+    expect(report).not.toContain("| Q-026 | PASS |");
+    expect(report).toContain("The table lists the first 25 of 30");
+  });
+
+  it("says every no-answer reply defers when they all do", () => {
+    const verdicts = [makeVerdict(1, { draft: FALLBACK }), makeVerdict(2, { draft: FALLBACK })];
+    const report = renderReport(summarize(verdicts, [makeCase(1), makeCase(2)]), verdicts, META);
+    expect(report).toContain("Every reply that says the information is not in the product details also hands the question to the merchant.");
   });
 });

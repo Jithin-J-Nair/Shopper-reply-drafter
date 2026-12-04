@@ -256,7 +256,7 @@ describe("judge prompt", () => {
     const input = {
       productData: "Title: Face Serum\nIngredients: Rosa Canina Seed Oil",
       question: "how often should I use this cleansing oil?",
-      draft: "I can't find that information in the product details provided.",
+      draft: UNANSWERABLE_REPLY,
     };
     const note =
       "The question says 'cleansing oil', which is a different product type than the page (Face Serum).";

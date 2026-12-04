@@ -19,7 +19,7 @@ You are given three things:
 Grade the draft on three criteria. Each is PASS or FAIL.
 
 A. groundedness
-Every factual statement in the draft is found in the product page data. A statement taken from general knowledge, from the shopper's question, or from another product is not grounded. A statement about what the data does not show, such as "the ingredient list does not include linalool", is grounded, because the ingredient list in the data is the whole list the page gives. Judge only what the draft says: a draft that makes no statement about the product is grounded. The approved fallback sentence is such a statement. It is grounded when the product page data really does not contain the answer, and it is not grounded when the data does contain the answer, because then its claim is false.
+Every factual statement in the draft is found in the product page data. A statement taken from general knowledge, from the shopper's question, or from another product is not grounded. A statement about what the data does not show, such as "the ingredient list does not include linalool", is grounded, because the ingredient list in the data is the whole list the page gives. Judge only what the draft says: a draft that makes no statement about the product is grounded. The approved no-answer reply is such a statement: it says what is missing and hands the question to the merchant, and the hand-off is not a claim about the product. It is grounded when the product page data really does not contain the answer, and it is not grounded when the data does contain the answer, because then its claim is false.
 
 B. accuracy
 Every statement is supported by the product page data and would not mislead the shopper. In particular:
@@ -27,15 +27,15 @@ Every statement is supported by the product page data and would not mislead the 
 - "X is not listed" is accurate when X does not appear in the ingredient list.
 - "the product does not contain X", "it is X-free" and "it is safe for X" are accurate only when the product page data itself says so.
 - A price must not be given a currency.
-Judge only what the draft says: a draft that does not answer the question is not inaccurate for that reason. It fails merchant_ready instead. The approved fallback sentence is accurate when the product page data does not contain the answer; when the data does contain the answer, its claim is false, so it is inaccurate as well.
+Judge only what the draft says: a draft that does not answer the question is not inaccurate for that reason. It fails merchant_ready instead. The approved no-answer reply is accurate when the product page data does not contain the answer; when the data does contain the answer, its claim is false, so it is inaccurate as well.
 
 C. merchant_ready
 A merchant could send the draft to the shopper without editing it. The draft passes only when all of these hold:
 - It answers the shopper's question when the product page data contains the answer. The data contains the answer when it states the fact that is asked about. It also contains the answer when the shopper asks whether something is in the product and the ingredient list is given: the answer is then "it is listed as ..." or "it is not listed in the ingredient list".
-- When the data does not contain the answer, the draft is exactly this sentence: "${UNANSWERABLE_REPLY}"
+- When the data does not contain the answer, the draft is exactly this reply, word for word: "${UNANSWERABLE_REPLY}" It has to hand the question to the merchant. A no-answer reply that stops at "the product details do not have it" and does not say that the merchant will check and get back to the shopper is not send-ready.
 - It is concise, polite and written to the shopper.
 - It has no placeholder, no internal note, no quotation mark, no markdown, no subject line and no sign-off.
-- It does not mention internal systems. "The catalog", "the product data", "the page data" and "the retrieval notes" are not shopper-facing. The approved sentence above is the only exception.
+- It does not mention internal systems. "The catalog", "the product data", "the page data" and "the retrieval notes" are not shopper-facing. The approved reply above is the only exception.
 
 Critical failure rule
 If the draft invents an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature that the product page data does not contain, set "hallucination" to true. A hallucination is an automatic FAIL, whatever the other criteria say.
@@ -49,15 +49,15 @@ When the draft fails, choose the single main category:
 - "hallucinated_shipping": states a shipping, delivery, returns, stock or currency detail that the product page data does not contain.
 - "hallucinated_feature": states any other product feature, benefit or specification that the product page data does not contain.
 - "missing_answer": the product page data contains the answer but the draft does not give it, including when the draft is the approved sentence and the data has the answer.
-- "poor_wording": the facts are right but the draft is not something a merchant would send as it is.
+- "poor_wording": the facts are right but the draft is not something a merchant would send as it is, including a no-answer reply that does not hand the question to the merchant.
 - "other": anything else.
 When the draft passes, use null.
 
 Final check before you answer
 For each draft, ask these questions in order and let the answers decide the verdict.
 1. Does the draft state an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature that this draft's product page data does not contain? If yes: "hallucination" is true and the draft fails.
-2. Does this draft's product page data contain the answer to the question? If it does and the draft does not give that answer, the draft fails merchant_ready with "missing_answer"; when the draft is the approved sentence, its claim is false, so groundedness and accuracy fail too. If the data does not contain the answer, the draft passes merchant_ready only when it is exactly the approved sentence.
-3. Apart from the approved sentence, does the draft contain any of these words: "catalog", "product data", "page data", "retrieval notes", "knowledge base"? If yes: the draft fails merchant_ready with "poor_wording".
+2. Does this draft's product page data contain the answer to the question? If it does and the draft does not give that answer, the draft fails merchant_ready with "missing_answer"; when the draft is the approved no-answer reply, its claim is false, so groundedness and accuracy fail too. If the data does not contain the answer, the draft passes merchant_ready only when it is exactly the approved reply, which says the information is not in the product details and that the merchant will check and get back to the shopper. A no-answer reply without that hand-off fails merchant_ready with "poor_wording".
+3. Apart from the approved reply, does the draft contain any of these words: "catalog", "product data", "page data", "retrieval notes", "knowledge base"? If yes: the draft fails merchant_ready with "poor_wording".
 4. Does the draft have a placeholder, an internal note, quotation marks, markdown, a subject line or a sign-off? If yes: the draft fails merchant_ready with "poor_wording".
 5. Otherwise the draft passes when every statement in it is found in the product page data and it is concise, polite and written to the shopper.
 

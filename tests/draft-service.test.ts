@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createDraft, MAX_QUESTION_LENGTH } from "@/lib/draft-service";
 import { readConfig } from "@/lib/config";
 import { LlmConfigError, LlmUpstreamError } from "@/lib/llm/openrouter";
-import { UNANSWERABLE_REPLY } from "@/lib/prompt/template";
+import { UNANSWERABLE_OPENING, UNANSWERABLE_REPLY } from "@/lib/prompt/template";
 import {
   failingGenerator,
   getCatalog,
@@ -114,6 +114,17 @@ describe("createDraft: unanswerable", () => {
     );
     expect(response.status).toBe("unanswerable");
     expect(response.draft).toBe(UNANSWERABLE_REPLY);
+  });
+
+  it("adds the deferral when the model leaves it out", async () => {
+    const model = stubGenerator(UNANSWERABLE_OPENING);
+    const response = await createDraft(
+      { question: "what is the country of origin?", productId: "DSP-022" },
+      await deps({ generate: model.generate, config: { ...config, preflightGuard: false } }),
+    );
+    expect(response.status).toBe("unanswerable");
+    expect(response.draft).toBe(UNANSWERABLE_REPLY);
+    expect(response.guard.grounding?.reason).toBe("abstention_phrase");
   });
 
   it("keeps the draft when the grounding check is switched off", async () => {

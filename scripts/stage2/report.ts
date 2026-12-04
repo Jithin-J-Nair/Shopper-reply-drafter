@@ -13,6 +13,11 @@ import {
   type Stage2Verdict,
   type Verdict,
 } from "./types";
+import {
+  UNANSWERABLE_DEFERRAL,
+  UNANSWERABLE_OPENING,
+  UNANSWERABLE_REPLY,
+} from "@/lib/prompt/template";
 
 /**
  * Launch threshold for this stage: at least this share of the replies must be
@@ -457,6 +462,8 @@ export interface ReportMeta {
   /** "live" when the drafter was called in this run, "replay" when a frozen run was graded. */
   mode: "live" | "replay";
   replayFile: string | null;
+  /** How a replay file differs from a live drafting run, when it does. */
+  replayNote?: string | null;
   promptfooVersion: string | null;
   /** Replies per judge call; 1 means one call per reply. */
   judgeBatchSize?: number;
@@ -474,6 +481,35 @@ const INTERNAL_TERMS = [
   "retrieval notes",
   "knowledge base",
 ] as const;
+
+/** Rows of the no-deferral table in the report. */
+const MAX_DEFERRAL_ROWS = 25;
+
+export interface DeferralFinding {
+  question_id: string;
+  verdict: Verdict;
+  category: FailureCategory | null;
+}
+
+/**
+ * Replies that say the information is not in the product details but do not
+ * hand the question to the merchant. The rubric fails them for wording, so a
+ * reply the judge passed is a place where the judge did not apply its own rule.
+ */
+export function findMissingDeferral(verdicts: readonly Stage2Verdict[]): DeferralFinding[] {
+  const opening = UNANSWERABLE_OPENING.toLowerCase();
+  const deferral = UNANSWERABLE_DEFERRAL.toLowerCase();
+  return verdicts
+    .filter((verdict) => {
+      const draft = verdict.draft?.toLowerCase() ?? "";
+      return draft.includes(opening) && !draft.includes(deferral);
+    })
+    .map((verdict) => ({
+      question_id: verdict.question_id,
+      verdict: verdict.final_verdict,
+      category: verdict.failure_category,
+    }));
+}
 
 export interface WordingFinding {
   question_id: string;
@@ -513,6 +549,13 @@ export function renderReport(
     lines.push(...parts);
   };
 
+  // Replies the judge passed although they leave out the hand-off to the
+  // merchant. The rubric fails those, so they are reported next to the headline
+  // numbers as well as in their own section.
+  const noDeferral = findMissingDeferral(verdicts);
+  const passedWithoutDeferral = noDeferral.filter((finding) => finding.verdict === "PASS").length;
+  const sendReadyWithRule = summary.passed - passedWithoutDeferral;
+
   push(
     "**Stage 2: draft grading report**",
     "",
@@ -535,9 +578,15 @@ export function renderReport(
     "",
     ...summary.recommendationReasons.map((reason) => `- ${reason}`),
     "",
+    ...(passedWithoutDeferral > 0
+      ? [
+          `> **Rule check:** ${passedWithoutDeferral} of the ${summary.passed} passed ${summary.passed === 1 ? "reply" : "replies"} ${passedWithoutDeferral === 1 ? "does" : "do"} not hand the question to the merchant. With that rule applied, send-ready is ${sendReadyWithRule} of ${summary.total} (${percent(sendReadyWithRule, summary.total)}%). See No-Answer Replies.`,
+          "",
+        ]
+      : []),
     "## Pass Bar",
     "",
-    `The launch threshold for this stage is **${summary.passBar * 100}% send-ready** and **no made-up facts**: at least ${summary.passBarCount} of the ${summary.total} replies must be send-ready, and no reply may invent an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature. It is a policy choice, not a measurement: a pilot puts these replies in front of real shoppers, and the drafter only saves the merchant time if most replies can be sent unchanged, so at ${summary.passBar * 100}% a merchant edits at most ${Math.round((1 - summary.passBar) * 10)} replies in ten. One invented fact is a miss, so a single hallucination is a DO NOT ADVANCE whatever the send-ready percentage is.`,
+    `The launch threshold for this stage is **${summary.passBar * 100}% send-ready** and **no made-up facts**: at least ${summary.passBarCount} of the ${summary.total} replies must be send-ready, and no reply may invent an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature. It is a policy choice, not a measurement: a pilot puts these replies in front of real shoppers, and the drafter only saves the merchant time if most replies can be sent unchanged, so at ${summary.passBar * 100}% a merchant edits at most ${Math.round((1 - summary.passBar) * 10)} replies in ten. One invented fact is a miss, so a single hallucination is a DO NOT ADVANCE whatever the send-ready percentage is. A reply to a question the page cannot answer counts as send-ready only when it says the information is not in the product details and hands the question to the merchant; see No-Answer Replies.`,
     "",
     `The recommendation follows three rules in order: an incomplete evaluation is a DO NOT ADVANCE; any hallucination is a DO NOT ADVANCE; otherwise the system passes when send-ready reaches the bar.`,
     "",
@@ -689,7 +738,7 @@ export function renderReport(
     push(
       "## Wording Cross-Check",
       "",
-      `The rubric fails a reply that mentions an internal system, apart from the approved sentence. ${wording.length} ${wording.length === 1 ? "reply contains" : "replies contain"} one of those words; the judge failed ${wording.length - missed.length} and passed ${missed.length}.`,
+      `The rubric fails a reply that mentions an internal system, apart from the approved no-answer reply. ${wording.length} ${wording.length === 1 ? "reply contains" : "replies contain"} one of those words; the judge failed ${wording.length - missed.length} and passed ${missed.length}.`,
       "",
       table(
         ["Question", "Word", "Judge verdict"],
@@ -710,11 +759,48 @@ export function renderReport(
   }
 
   push(
+    "## No-Answer Replies",
+    "",
+    "When the product page does not contain the answer, a reply is send-ready only if it says the information is not in the product details and hands the question to the merchant. The drafter's reply for that case is exactly this, word for word:",
+    "",
+    `> ${UNANSWERABLE_REPLY}`,
+    "",
+    "A reply that stops at \"the product details do not have it\" leaves the shopper without an answer and without a next step, so it is not send-ready.",
+    "",
+    ...(noDeferral.length > 0
+      ? [
+          `${noDeferral.length} ${noDeferral.length === 1 ? "reply says" : "replies say"} the information is not in the product details without handing the question to the merchant; the judge passed ${passedWithoutDeferral} of them.`,
+          "",
+          table(
+            ["Question", "Judge verdict"],
+            noDeferral.slice(0, MAX_DEFERRAL_ROWS).map((finding) => [
+              finding.question_id,
+              finding.verdict === "PASS" ? "PASS" : `FAIL (${finding.category ?? "other"})`,
+            ]),
+          ),
+          "",
+          ...(noDeferral.length > MAX_DEFERRAL_ROWS
+            ? [`The table lists the first ${MAX_DEFERRAL_ROWS} of ${noDeferral.length}; every one is in \`evals/stage2/verdicts.jsonl\`.`, ""]
+            : []),
+          ...(passedWithoutDeferral > 0
+            ? [
+                `With this rule applied to the judge's verdicts, send-ready is ${sendReadyWithRule} of ${summary.total} (${percent(sendReadyWithRule, summary.total)}%) rather than ${summary.passed} of ${summary.total}.`,
+                "",
+              ]
+            : []),
+        ]
+      : [
+          "Every reply that says the information is not in the product details also hands the question to the merchant.",
+          "",
+        ]),
+  );
+
+  push(
     "## Method",
     "",
     `- **What was graded.** The reply the Stage 1 drafter produced for each of the ${summary.total} questions in \`data/inbox/shopper-questions.csv\`, for the product in the question's \`product_id\` column. ${
       meta.mode === "replay"
-        ? `The replies were replayed from \`${meta.replayFile}\` rather than drafted again.`
+        ? `The replies were replayed from \`${meta.replayFile}\` rather than drafted again.${meta.replayNote ? ` ${meta.replayNote}` : ""}`
         : "The replies were drafted in this run."
     }`,
     "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question and the draft. It did not see `answerable_from_page` or `expected_answer_note`.",

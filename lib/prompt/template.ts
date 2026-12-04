@@ -1,13 +1,24 @@
 /**
  * The reusable prompt template.
  *
- * The text below is the template from the project brief, kept verbatim so it
- * can be diffed against the spec. `{productData}` and `{question}` are the
- * only placeholders.
+ * The text below is the template from the project brief, with one change: the
+ * fixed sentence for an unavailable answer now also hands the question to the
+ * merchant. `{productData}` and `{question}` are the only placeholders.
  */
 
-export const UNANSWERABLE_REPLY =
+/** The first sentence of the fixed reply: what is missing. */
+export const UNANSWERABLE_OPENING =
   "I can't find that information in the product details provided.";
+
+/** The second sentence: the merchant will check and get back to the shopper. */
+export const UNANSWERABLE_DEFERRAL = "The merchant will check and get back to you.";
+
+/**
+ * The one reply for a question the product details cannot answer. It says what
+ * is missing and defers to the merchant. A reply that leaves out the deferral
+ * is not send-ready.
+ */
+export const UNANSWERABLE_REPLY = `${UNANSWERABLE_OPENING} ${UNANSWERABLE_DEFERRAL}`;
 
 export const SYSTEM_PROMPT_TEMPLATE = `You are a Shopify Inbox assistant helping merchants answer shopper questions.
 
@@ -23,7 +34,7 @@ Rules:
 
 4. If information is unavailable respond exactly:
 
-'I can't find that information in the product details provided.'
+'${UNANSWERABLE_REPLY}'
 
 5. Keep replies concise and professional.
 

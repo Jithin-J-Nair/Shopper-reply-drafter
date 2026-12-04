@@ -159,6 +159,7 @@ async function main(): Promise<void> {
     judgeModel: judgeModels.join(", ") || "unknown",
     mode: replayFile ? "replay" : "live",
     replayFile,
+    replayNote: process.env.STAGE2_REPLAY_NOTE?.trim() || null,
     promptfooVersion: await readPromptfooVersion(),
     judgeBatchSize: readJudgeBatchSize(),
     judgeReasoningTokens: readJudgeReasoningTokens(),

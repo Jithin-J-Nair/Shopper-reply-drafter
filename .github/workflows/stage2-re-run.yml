@@ -1,0 +1,266 @@
+name: Stage 2 re-run
+
+# One-off run for the change to the fixed no-answer reply. It drafts all 120
+# replies again with the reply that defers to the merchant and grades them with
+# the updated rubric.
+#
+# The judge is a free model, capped at 50 requests a day, so the run waits for
+# the cap to reset at 00:00 UTC before it spends a judge call. A GitHub-hosted
+# job stops after six hours, so the wait is split over two jobs.
+#
+# It starts on a push that adds or changes `.github/stage2-re-run.trigger`,
+# because `workflow_dispatch` and `schedule` only run workflows that are on
+# the default branch. Delete this file and the trigger once the run is done.
+on:
+  push:
+    branches:
+      - arena/b94bdfe7-shopper-reply-drafter
+    paths:
+      - ".github/stage2-re-run.trigger"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+
+env:
+  # The reset this run waits for, with two minutes of margin.
+  RESET_AT: "2026-12-05 00:02:00"
+  JUDGE_MODEL: nvidia/nemotron-3-ultra-550b-a55b:free
+  STAGE2_JUDGE_BATCH_SIZE: "6"
+  STAGE2_JUDGE_REASONING_TOKENS: "1200"
+
+jobs:
+  wait-a:
+    name: Wait for the quota reset (1 of 2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Sleep until the quota has reset
+        run: |
+          target=$(date -u -d "$RESET_AT" +%s)
+          now=$(date -u +%s)
+          remaining=$((target - now))
+          [ "$remaining" -lt 0 ] && remaining=0
+          nap=$((remaining > 21000 ? 21000 : remaining))
+          echo "now: $(date -u '+%F %T') UTC; waiting for: $RESET_AT UTC; sleeping $nap s"
+          sleep "$nap"
+          echo "woke at $(date -u '+%F %T') UTC"
+
+  wait-b:
+    name: Wait for the quota reset (2 of 2)
+    needs: wait-a
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Sleep until the quota has reset
+        run: |
+          target=$(date -u -d "$RESET_AT" +%s)
+          now=$(date -u +%s)
+          remaining=$((target - now))
+          [ "$remaining" -lt 0 ] && remaining=0
+          nap=$((remaining > 21000 ? 21000 : remaining))
+          echo "now: $(date -u '+%F %T') UTC; waiting for: $RESET_AT UTC; sleeping $nap s"
+          sleep "$nap"
+          echo "woke at $(date -u '+%F %T') UTC"
+
+  grade:
+    name: Draft and grade
+    needs: wait-b
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Check the keys
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ] && [ -z "$JUDGE_MODEL_API_KEY" ]; then
+            echo "Neither OPENROUTER_API_KEY nor JUDGE_MODEL_API_KEY is set as a repository secret." >&2
+            exit 1
+          fi
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error title=Stage 2::OPENROUTER_API_KEY is not set, so the drafter cannot run."
+            exit 1
+          fi
+          if [ -z "$JUDGE_MODEL_API_KEY" ]; then
+            echo "The judge will use OPENROUTER_API_KEY."
+          fi
+          echo "judge model: $JUDGE_MODEL, replies per judge call: $STAGE2_JUDGE_BATCH_SIZE"
+
+      - name: Check the free judge quota
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
+        run: |
+          set +e
+          case "$JUDGE_MODEL" in
+            *:free) ;;
+            *) echo "The judge is not a free model, so no daily request quota applies."; exit 0 ;;
+          esac
+          key="${JUDGE_MODEL_API_KEY:-$OPENROUTER_API_KEY}"
+          # 120 questions / replies per call, plus three calls for repairs.
+          needed=$(( (120 + STAGE2_JUDGE_BATCH_SIZE - 1) / STAGE2_JUDGE_BATCH_SIZE + 3 ))
+          for attempt in $(seq 1 30); do
+            remaining=$(curl -s --max-time 30 https://openrouter.ai/api/v1/key -H "Authorization: Bearer $key" \
+              | jq -r '.data.free_model_daily_requests.remaining // empty' 2>/dev/null)
+            if [ -z "$remaining" ]; then
+              echo "::warning title=Stage 2::The quota endpoint reported no remaining count; continuing."
+              exit 0
+            fi
+            if [ "$remaining" -ge "$needed" ]; then
+              echo "free-model requests left today: $remaining (this run needs about $needed)"
+              exit 0
+            fi
+            echo "free-model requests left today: $remaining; this run needs about $needed. Waiting (attempt $attempt of 30)."
+            sleep 60
+          done
+          echo "::error title=Stage 2::The free judge quota is too small for this run. Start it after 00:00 UTC or add credits."
+          exit 1
+
+      - name: Draft the 120 replies again
+        id: draft
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p evals/stage2
+          npm run eval | tee evals/stage2/stage1-run.log
+          file=$(ls -1t evals/results/*.jsonl | head -n 1)
+          echo "replies file: $file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          # `npm run eval` exits 0 even when every reply is an error, so check
+          # the records before spending any judge call on them.
+          node -e '
+            const fs = require("node:fs");
+            const records = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").map((line) => JSON.parse(line));
+            const errors = records.filter((record) => record.status === "error" || record.error);
+            console.log(`${records.length} records, ${errors.length} errors`);
+            for (const record of errors.slice(0, 5)) console.log(`  ${record.question_id}: ${record.error}`);
+            if (records.length !== 120 || errors.length > 0) process.exit(1);
+          ' "$file"
+
+      - name: Grade every reply
+        id: grade
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
+          STAGE2_DRAFTS_FILE: ${{ steps.draft.outputs.file }}
+          STAGE2_JUDGE_MAX_OUTPUT_TOKENS: "3000"
+          STAGE2_JUDGE_MIN_INTERVAL_MS: "4000"
+        run: |
+          set +e
+          npm run eval:stage2 > evals/stage2/run.log 2>&1
+          code=$?
+          cat evals/stage2/run.log
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "eval:stage2 exit code: $code"
+
+      - name: Publish the verdicts and the replies
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REPLIES: ${{ steps.draft.outputs.file }}
+        run: |
+          set +e
+          fail() { echo "::error title=Stage 2::$1"; exit 1; }
+
+          if [ ! -f evals/stage2/verdicts.jsonl ]; then
+            tail -n 15 evals/stage2/run.log 2>/dev/null | while IFS= read -r line; do
+              echo "::error title=Stage 2 log::${line:0:900}"
+            done
+            fail "The run produced no verdicts file."
+          fi
+
+          {
+            echo "run: $GITHUB_RUN_ID"
+            echo "eval:stage2 exit code: ${{ steps.grade.outputs.exit_code }}"
+            echo "verdicts: $(wc -l < evals/stage2/verdicts.jsonl) lines, sha256 $(sha256sum evals/stage2/verdicts.jsonl | cut -d' ' -f1)"
+            if [ -n "$REPLIES" ] && [ -f "$REPLIES" ]; then
+              echo "replies: $REPLIES, $(wc -l < "$REPLIES") lines, sha256 $(sha256sum "$REPLIES" | cut -d' ' -f1)"
+            fi
+            echo "promptfoo: $(npx promptfoo --version 2>/dev/null)"
+            echo
+            [ -f draft-grading-report.md ] && sed -n '1,30p' draft-grading-report.md
+          } | head -c 20000 > /tmp/summary.txt
+          cat /tmp/summary.txt
+
+          publish() {
+            local file="$1" prefix="$2" total count index chunk created
+            gzip -9 -c "$file" | base64 -w0 > /tmp/payload.b64
+            total=$(wc -c < /tmp/payload.b64)
+            rm -f /tmp/chunk-*
+            split -b 48000 -d -a 2 /tmp/payload.b64 /tmp/chunk-
+            count=$(ls /tmp/chunk-* | wc -l)
+            echo "$prefix: $total base64 characters in $count chunk(s)"
+            index=0
+            for chunk in /tmp/chunk-*; do
+              index=$((index + 1))
+              jq -n --rawfile summary /tmp/summary.txt --rawfile text "$chunk" \
+                --arg name "$prefix $index/$count" \
+                '{name: $name, head_sha: env.SHA, status: "completed", conclusion: "neutral", output: {title: $name, summary: $summary, text: $text}}' \
+                > /tmp/payload.json
+              created=$(gh api --method POST "repos/$REPO/check-runs" --input /tmp/payload.json --jq '.id' 2>&1) \
+                || fail "check run create failed for $prefix chunk $index: $created"
+              echo "$prefix chunk $index/$count: check run $created"
+            done
+          }
+
+          publish evals/stage2/verdicts.jsonl "Stage 2 verdicts"
+          if [ -n "$REPLIES" ] && [ -f "$REPLIES" ]; then
+            publish "$REPLIES" "Stage 1 replies"
+          fi
+
+      - name: Write the job summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f draft-grading-report.md ]; then
+            cat draft-grading-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Stage 2 produced no report." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage2-re-run
+          path: |
+            draft-grading-report.md
+            evals/stage2/verdicts.jsonl
+            evals/stage2/promptfoo-results.json
+            evals/stage2/run.log
+            evals/stage2/stage1-run.log
+            evals/results/*.jsonl
+            evals/results/*-summary.txt
+          if-no-files-found: warn
+
+      - name: Apply the recommendation
+        if: always()
+        shell: bash
+        env:
+          CODE: ${{ steps.grade.outputs.exit_code }}
+        run: |
+          case "$CODE" in
+            0) echo "Stage 2 recommends PASS TO PILOT." ;;
+            1) echo "::error title=Stage 2::The report recommends DO NOT ADVANCE."; exit 1 ;;
+            2) echo "::error title=Stage 2::The evaluation is incomplete: at least one reply was not graded."; exit 1 ;;
+            *) echo "::error title=Stage 2::The grading run failed before producing a report (exit $CODE)."; exit 1 ;;
+          esac
