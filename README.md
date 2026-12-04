@@ -233,6 +233,8 @@ names another product type.
 
 ## Evaluation
 
+### Dry run
+
 `npm run eval:dry` runs all 120 questions through resolution, retrieval and the
 pre-flight guard without a model call. Current result:
 
@@ -264,12 +266,53 @@ the supporting fields and the source label, which is what later scoring needs:
 
 Options: `--limit <n>`, `--ids Q-001,Q-002`, `--concurrency <n>`, `--out <path>`.
 
-No live model run has been performed. The development sandbox cannot reach
-`openrouter.ai`: the connection is reset during the TLS handshake, so every live
-request returns HTTP 502 with `upstream_error`. The model path is exercised in
-tests with a stub generator, so what a real model writes back is still unknown.
-Run `npm run eval` from a machine that can reach OpenRouter to produce the live
-numbers.
+### Live run
+
+`npm run eval` was run on 2026-12-04 with `openai/gpt-4o-mini` at temperature 0.
+It ran on a GitHub runner through the `Live evaluation` workflow, because the
+development sandbox cannot reach `openrouter.ai`. All 120 questions completed
+with no errors; the 85 model calls took 0.5 to 1.8 seconds each (median 0.7).
+
+| Outcome | Questions |
+| --- | --- |
+| Answered: the draft passed the grounding check | 12 |
+| Refused by the pre-flight guard, no model call | 35 |
+| The model replied with the fallback sentence | 68 |
+| Draft replaced for unsupported terms | 5 |
+
+Against the source labels, 11 of the 77 questions labelled answerable were
+answered and 66 were not. One of the 43 labelled unanswerable was answered
+(Q-080).
+
+**What the model writes when it answers.** One or two short sentences that quote
+the record:
+
+> Q-064, DSP-004, "hey does this balm have beeswax in it?": Yes, this balm contains beeswax, listed as Cera Alba (Beeswax) in the ingredients.
+
+> Q-087, DSP-004, "Is there shea butter in this one?": Yes, this product contains shea butter, listed as Butyrospermum Parkii (Shea) Butter in the ingredients. Please note that it is made in a facility that also handles tree nuts.
+
+**Where it abstains.** The model returned the exact fallback sentence for 68 of
+the 85 calls.
+
+- 38 are questions whose named ingredient (`ingredient_mentioned` in the log) is not in the product's ingredient list. 44 such questions reached the model; it answered 6, five of them with "not listed" wording.
+- 22 are usage, size and price questions. The 11 size and price questions ask about a size the record does not list, or about a refill. The 11 usage questions ask about specifics the usage instructions do not cover, such as patch testing, the number of pumps or use on the lips.
+- 8 name no ingredient, for example "is this fragrance free?" and "is this balm nut-free?".
+
+**What the guard replaced.** Five drafts were replaced for unsupported terms.
+The flagged words were `comes` and `priced` (Q-043, Q-052), `lathering` (Q-044),
+`regardless` (Q-111) and the product id `DSP-004` (Q-076). These are ordinary
+words and an id the shopper used, so the lexical check is stricter than the
+record requires. The results file does not keep the model's raw text, so only
+the flagged words are known for these five.
+
+**What this means.** With this model and this prompt the drafter answers 12 of
+the 120 inbox questions. The dry run's "85 would call the model" says how many
+questions reach the model, not how many get an answer. The prompt has not been
+changed in response to this run.
+
+The results are the `eval-results` artifact of the workflow run and, in the
+development workspace, `evals/results/2026-12-04T14-15-40-995Z.jsonl`. Results
+are not committed.
 
 ## API
 
