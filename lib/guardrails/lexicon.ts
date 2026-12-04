@@ -110,6 +110,30 @@ export const GENERIC_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Words that show a sentence is talking about what the listing or the product
+ * record says, rather than about the product itself.
+ *
+ * A negated sentence may echo the shopper's wording only when one of these is
+ * present. That keeps "X is not listed in the product details" and "the
+ * product details do not say whether X" supported, while "it does not contain
+ * X" and "there are no X in this product" are treated as claims of absence.
+ */
+export const LISTING_CUES: ReadonlySet<string> = new Set([
+  // the record and its fields
+  "list", "lists", "listed", "listing", "listings", "label", "labels", "labeled", "labelled",
+  "ingredient", "ingredients", "detail", "details", "information", "info", "record", "records",
+  "page", "pages", "description", "catalog", "catalogue", "data", "field", "fields", "section",
+  "statement", "statements", "instruction", "instructions", "usage", "directions", "size",
+  "sizes", "price", "prices",
+  // verbs of reporting what the record says
+  "appear", "appears", "appearing", "show", "shows", "shown", "showing", "state", "states",
+  "stated", "mention", "mentions", "mentioned", "say", "says", "said", "specify", "specifies",
+  "specified", "indicate", "indicates", "indicated", "describe", "describes", "described",
+  "note", "notes", "noted", "provide", "provides", "provided", "read", "reads", "quote",
+  "quotes", "quoted",
+]);
+
+/**
  * Words that assert a certification, policy, safety claim or origin. A draft
  * may only use them when the product record itself contains them, so
  * "Yes, it is vegan" or "Yes, we ship to Canada" can never pass, even when the

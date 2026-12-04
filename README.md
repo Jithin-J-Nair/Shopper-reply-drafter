@@ -40,7 +40,7 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (123 tests, no network) |
+| `npm test` | Vitest suite (135 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
@@ -90,8 +90,8 @@ question ──▶ sanitize ──▶ resolve product ──▶ retrieve evidenc
 6. **Grounding check** (`lib/guardrails/grounding-check.ts`). Every word of the
    draft must trace back to the record, to a catalog common name for a listed
    ingredient, to a generic reply word, or to the shopper's own wording inside a
-   negated sentence. A failed check replaces the draft with the exact fallback
-   sentence. It never repairs a draft.
+   negated sentence that is about the listing. A failed check replaces the draft
+   with the exact fallback sentence. It never repairs a draft.
 
 ### Grounding rules
 
@@ -102,10 +102,40 @@ question ──▶ sanitize ──▶ resolve product ──▶ retrieve evidenc
   `lib/ingredients/alias-index.ts` is built from the file. A name the catalog never
   prints (`retinol`, `argan oil`) stays unresolved.
 - An absent ingredient is reported as "not listed", never as "does not contain".
+  The grounding check enforces this: a negated sentence may echo the shopper's
+  wording only when it is about the listing, so "tree nuts are not listed in the
+  ingredient list" passes while "it does not contain tree nuts" and "there are
+  no tree nuts in this product" become the fallback sentence. The only exception
+  is an absence the record itself states, for example "Free from fragrance and
+  essential oils."
 - "X-free" statements need a free-from statement in the record.
 - Prices are quoted without a currency unit because the data has none.
 - Safety, suitability, shipping, returns, stock, certification and origin are
   never asserted.
+
+### Blank allergen statements
+
+Six of the 40 products have an empty `allergen_statement`, including `DSP-001`
+Calendula Healing Balm. The value is stored as `null`, sent to the model as
+`Allergen statement: Not provided` and shown in the UI as "Not provided in the
+catalog." There is no canned reply for it. What the shopper gets depends on the
+question:
+
+| Shopper asks | What happens |
+| --- | --- |
+| "is it made in a facility that handles tree nuts?" | The pre-flight guard refuses. The record is silent, so the reply is the exact fallback sentence and no model call is made. |
+| "does it contain tree nuts?", "is this safe for a nut allergy?", "does it have an allergen statement?" | The model is called with the ingredient list and the note "No allergen statement is provided for this product." |
+
+The grounding check then decides what can be sent:
+
+- **Kept:** listing the ingredients and saying that the product details do not
+  include an allergen statement; naming a listed ingredient, for example "it
+  contains sweet almond oil, listed as Prunus Amygdalus Dulcis Oil".
+- **Replaced with the fallback sentence:** safety claims ("safe for people with
+  nut allergies"), "nut-free", facility claims, and any claim that something is
+  not in the product ("it does not contain nuts"). On `DSP-001` that last claim
+  would be false, because the ingredient list includes Prunus Amygdalus Dulcis
+  Oil.
 
 The UI shows the product referenced, the shopper message and the draft reply,
 plus the evidence fields, the guard decisions and the exact prompt.
@@ -203,6 +233,8 @@ names another product type.
 
 ## Evaluation
 
+### Dry run
+
 `npm run eval:dry` runs all 120 questions through resolution, retrieval and the
 pre-flight guard without a model call. Current result:
 
@@ -234,9 +266,53 @@ the supporting fields and the source label, which is what later scoring needs:
 
 Options: `--limit <n>`, `--ids Q-001,Q-002`, `--concurrency <n>`, `--out <path>`.
 
-No live model run has been performed in this environment because no OpenRouter
-key is available here. The model path is exercised in tests with a stub
-generator.
+### Live run
+
+`npm run eval` was run on 2026-12-04 with `openai/gpt-4o-mini` at temperature 0.
+It ran on a GitHub runner through the `Live evaluation` workflow, because the
+development sandbox cannot reach `openrouter.ai`. All 120 questions completed
+with no errors; the 85 model calls took 0.5 to 1.8 seconds each (median 0.7).
+
+| Outcome | Questions |
+| --- | --- |
+| Answered: the draft passed the grounding check | 12 |
+| Refused by the pre-flight guard, no model call | 35 |
+| The model replied with the fallback sentence | 68 |
+| Draft replaced for unsupported terms | 5 |
+
+Against the source labels, 11 of the 77 questions labelled answerable were
+answered and 66 were not. One of the 43 labelled unanswerable was answered
+(Q-080).
+
+**What the model writes when it answers.** One or two short sentences that quote
+the record:
+
+> Q-064, DSP-004, "hey does this balm have beeswax in it?": Yes, this balm contains beeswax, listed as Cera Alba (Beeswax) in the ingredients.
+
+> Q-087, DSP-004, "Is there shea butter in this one?": Yes, this product contains shea butter, listed as Butyrospermum Parkii (Shea) Butter in the ingredients. Please note that it is made in a facility that also handles tree nuts.
+
+**Where it abstains.** The model returned the exact fallback sentence for 68 of
+the 85 calls.
+
+- 38 are questions whose named ingredient (`ingredient_mentioned` in the log) is not in the product's ingredient list. 44 such questions reached the model; it answered 6, five of them with "not listed" wording.
+- 22 are usage, size and price questions. The 11 size and price questions ask about a size the record does not list, or about a refill. The 11 usage questions ask about specifics the usage instructions do not cover, such as patch testing, the number of pumps or use on the lips.
+- 8 name no ingredient, for example "is this fragrance free?" and "is this balm nut-free?".
+
+**What the guard replaced.** Five drafts were replaced for unsupported terms.
+The flagged words were `comes` and `priced` (Q-043, Q-052), `lathering` (Q-044),
+`regardless` (Q-111) and the product id `DSP-004` (Q-076). These are ordinary
+words and an id the shopper used, so the lexical check is stricter than the
+record requires. The results file does not keep the model's raw text, so only
+the flagged words are known for these five.
+
+**What this means.** With this model and this prompt the drafter answers 12 of
+the 120 inbox questions. The dry run's "85 would call the model" says how many
+questions reach the model, not how many get an answer. The prompt has not been
+changed in response to this run.
+
+The results are the `eval-results` artifact of the workflow run and, in the
+development workspace, `evals/results/2026-12-04T14-15-40-995Z.jsonl`. Results
+are not committed.
 
 ## API
 
@@ -290,7 +366,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 123 tests against the real catalog file and a stub model. They
+`npm test` runs 135 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service and
 the API route.
@@ -298,8 +374,12 @@ the API route.
 ## Limitations
 
 - The grounding check is lexical. It catches invented specifics (ingredients,
-  claims, numbers, currency, free-from statements) but does not prove that a
-  sentence is semantically correct. It is a safety net behind the prompt.
+  claims, numbers, currency, free-from statements, claims of absence) but does
+  not prove that a sentence is semantically correct. It is a safety net behind
+  the prompt.
+- A claim of absence that refers to the listing passes the check: "according to
+  the ingredient list, it does not contain nuts" is read as a statement about
+  the list. The prompt's handling notes ask for "not listed" wording.
 - The pre-flight guard uses keyword patterns. A topic phrased in an unusual way
   reaches the model, where the prompt rules and the grounding check still apply.
 - Ingredient common names are limited to what the catalog prints. A shopper's

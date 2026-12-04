@@ -57,6 +57,7 @@ export type GroundingFailureReason =
   | "abstention_phrase"
   | "soft_refusal"
   | "unsupported_claim"
+  | "absence_claim"
   | "unsupported_term"
   | "unsupported_free_from"
   | "unsupported_currency";

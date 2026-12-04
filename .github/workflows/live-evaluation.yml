@@ -1,0 +1,49 @@
+name: Live evaluation
+
+# Runs `npm run eval` on a GitHub runner, which can reach OpenRouter, and
+# uploads the results as an artifact. It never starts on its own: run it from
+# the Actions tab after adding the OPENROUTER_API_KEY repository secret.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Check the key
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "The OPENROUTER_API_KEY repository secret is not set." >&2
+            exit 1
+          fi
+
+      - name: Run the evaluation
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: npm run eval | tee eval-summary.txt
+
+      - name: Upload the results
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: |
+            evals/results/*.jsonl
+            eval-summary.txt
+          if-no-files-found: error

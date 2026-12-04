@@ -4,6 +4,8 @@ const GROUNDING_REASONS: Record<string, string> = {
   abstention_phrase: "The draft used wording that states information is unavailable.",
   soft_refusal: "The draft hedged instead of giving the exact fallback sentence.",
   unsupported_claim: "The draft made a claim the product record does not contain.",
+  absence_claim:
+    "The draft said something is not in the product. The record only shows what is listed, so the draft must say it is not listed.",
   unsupported_term: "The draft used a word the product record does not contain.",
   unsupported_free_from: "The draft said the product is free of something the record does not state.",
   unsupported_currency: "The draft added a currency unit the data does not provide.",
