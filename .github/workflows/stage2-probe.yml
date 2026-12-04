@@ -36,6 +36,7 @@ jobs:
 
           curl -s --max-time 60 https://openrouter.ai/api/v1/models > /tmp/models.json
           log "free models: $(jq -r '[.data[] | select(.pricing.prompt == "0" and .pricing.completion == "0") | .id] | join(", ")' /tmp/models.json | head -c 2500)"
+          log "details: $(jq -c '[.data[] | select(.pricing.prompt == "0" and .pricing.completion == "0") | {id, name, context_length, description: (.description // "" | .[0:140])}]' /tmp/models.json | head -c 6000)"
 
           call() {
             local model="$1"
@@ -55,7 +56,7 @@ jobs:
             log "  provider: $(echo "$text" | jq -r '.provider // "-"' 2>/dev/null)"
           }
 
-          for model in openai/gpt-oss-120b:free openai/gpt-oss-20b:free qwen/qwen3-235b-a22b:free deepseek/deepseek-chat-v3.1:free google/gemini-2.0-flash-exp:free mistralai/mistral-small-3.1-24b-instruct:free meta-llama/llama-3.3-70b-instruct:free; do
+          for model in nvidia/nemotron-3-ultra-550b-a55b:free google/gemma-4-31b-it:free google/gemma-4-26b-a4b-it:free nvidia/nemotron-3.5-super-vl:free baidu/ernie-5.5-flash-preview:free recursive/flint-v1.1:free openrouter/free; do
             if jq -e --arg m "$model" '.data[] | select(.id == $m)' /tmp/models.json > /dev/null; then
               call "$model"
             else
