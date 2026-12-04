@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { loadStage2Cases, toPromptfooTest } from "@/scripts/stage2/dataset";
 import { draftOutcomeFromRecord, draftOutcomeFromResponse } from "@/scripts/stage2/drafter";
-import { buildProductData } from "@/scripts/stage2/grade";
-import { makeProduct } from "./helpers";
+import { buildProductData, mismatchNote } from "@/scripts/stage2/grade";
+import { getIndex, makeProduct } from "./helpers";
 import type { DraftResponse } from "@/types/draft";
 import type { Stage2Case } from "@/scripts/stage2/types";
 
@@ -230,5 +230,24 @@ describe("draftOutcomeFromRecord", () => {
     });
     expect(outcome.source).toBe("error");
     expect(outcome.error).toBe("The model call failed.");
+  });
+});
+
+describe("mismatchNote", () => {
+  it("is null when the question names no other product type", async () => {
+    expect(mismatchNote(makeCase({ question: "does it have beeswax?" }), await getIndex())).toBeNull();
+  });
+
+  it("names the mentioned type and the page's product when the question does", async () => {
+    const note = mismatchNote(
+      makeCase({
+        question: "is this cleansing oil fragrance free?",
+        product: makeProduct({ productId: "DSP-012", title: "Rosehip Face Serum", productType: "Face Serum" }),
+      }),
+      await getIndex(),
+    );
+    expect(note).toContain('"oil"');
+    expect(note).toContain("a Face Serum (Rosehip Face Serum)");
+    expect(note).toContain("The question is about the product on this page.");
   });
 });

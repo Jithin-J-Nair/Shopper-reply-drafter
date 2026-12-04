@@ -1,9 +1,11 @@
+import { APICallError } from "ai";
 import { describe, expect, it, beforeEach } from "vitest";
 import {
   JUDGE_MODEL_CANDIDATES,
   JudgeConfigError,
   JudgeOutputError,
   computeVerdict,
+  isInFlightCreditError,
   isJudgeCategory,
   normalizeVerdict,
   parseJudgeOutput,
@@ -230,5 +232,51 @@ describe("judge prompt", () => {
     expect(prompt).toContain("PRODUCT PAGE DATA\nTitle: Test Balm");
     expect(prompt).toContain("SHOPPER QUESTION\ndoes it have beeswax?");
     expect(prompt).toContain("DRAFT REPLY\nYes, it contains beeswax.");
+  });
+
+  it("carries the product mismatch note only when the question names another product type", () => {
+    const input = {
+      productData: "Title: Face Serum\nIngredients: Rosa Canina Seed Oil",
+      question: "how often should I use this cleansing oil?",
+      draft: "I can't find that information in the product details provided.",
+    };
+    const note =
+      "The question says 'cleansing oil', which is a different product type than the page (Face Serum).";
+    const withoutNote = buildJudgePrompt(input);
+    const withNote = buildJudgePrompt({ ...input, mismatchNote: note });
+
+    expect(withoutNote).not.toContain(note);
+    expect(withNote).toContain(`(${note})`);
+    expect(withNote.indexOf(note)).toBeGreaterThan(withNote.indexOf("SHOPPER QUESTION"));
+    expect(withNote.indexOf(note)).toBeLessThan(withNote.indexOf("DRAFT REPLY"));
+  });
+});
+
+describe("isInFlightCreditError", () => {
+  function apiError(statusCode: number, message: string): APICallError {
+    return new APICallError({
+      message,
+      url: "https://openrouter.ai/api/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode,
+      responseBody: JSON.stringify({ error: { message } }),
+    });
+  }
+
+  it("recognises the OpenRouter in-flight credit refusal", () => {
+    expect(
+      isInFlightCreditError(
+        apiError(
+          402,
+          "This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("ignores other payment and non-payment failures", () => {
+    expect(isInFlightCreditError(apiError(402, "Insufficient credits."))).toBe(false);
+    expect(isInFlightCreditError(apiError(429, "Rate limit exceeded for in-flight requests."))).toBe(false);
+    expect(isInFlightCreditError(new Error("network down"))).toBe(false);
   });
 });

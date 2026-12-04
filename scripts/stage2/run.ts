@@ -3,6 +3,8 @@
  *
  *   npm run eval:stage2          draft all 120 replies, judge each one, write the report
  *   npm run eval:stage2:report   rebuild the report from the last promptfoo results
+ *   npm run eval:stage2 -- --from-verdicts
+ *                                rebuild the report from evals/stage2/verdicts.jsonl alone
  *
  * promptfoo runs the cases (`promptfooconfig.yaml`): its provider calls the
  * Stage 1 drafter and its assertion calls the judge. This script then turns the
@@ -19,6 +21,7 @@ import { DEFAULT_MODEL } from "@/lib/config";
 import { loadStage2Cases } from "./dataset";
 import { loadLocalEnv } from "./env";
 import { completeVerdicts, extractVerdicts, renderReport, summarize } from "./report";
+import type { Stage2Verdict } from "./types";
 
 const OUT_DIR = path.join("evals", "stage2");
 const RESULTS_FILE = path.join(OUT_DIR, "promptfoo-results.json");
@@ -27,15 +30,20 @@ const REPORT_FILE = "draft-grading-report.md";
 
 interface Options {
   fromResults: boolean;
+  fromVerdicts: boolean;
   concurrency: number;
 }
 
 function parseArgs(argv: readonly string[]): Options {
-  const options: Options = { fromResults: false, concurrency: 4 };
+  // One at a time by default: a free-tier OpenRouter account refuses a request
+  // when the reserved cost of the requests in flight exceeds its credits.
+  // `--concurrency 4` is much faster on an account with credits.
+  const options: Options = { fromResults: false, fromVerdicts: false, concurrency: 1 };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const next = argv[index + 1];
     if (arg === "--from-results") options.fromResults = true;
+    else if (arg === "--from-verdicts") options.fromVerdicts = true;
     else if (arg === "--concurrency" && next) {
       options.concurrency = Math.max(1, Number(next));
       index += 1;
@@ -66,6 +74,30 @@ function runPromptfoo(concurrency: number): void {
   // whether the run produced anything usable.
 }
 
+async function readVerdictsFile(): Promise<Stage2Verdict[]> {
+  let text: string;
+  try {
+    text = await readFile(VERDICTS_FILE, "utf8");
+  } catch {
+    throw new Error(`${VERDICTS_FILE} does not exist. Run \`npm run eval:stage2\` first.`);
+  }
+  const verdicts: Stage2Verdict[] = [];
+  for (const [index, line] of text.split("\n").entries()) {
+    if (!line.trim()) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      throw new Error(`${VERDICTS_FILE} line ${index + 1} is not JSON.`);
+    }
+    if (typeof parsed !== "object" || parsed === null || typeof (parsed as { question_id?: unknown }).question_id !== "string") {
+      throw new Error(`${VERDICTS_FILE} line ${index + 1} has no question_id.`);
+    }
+    verdicts.push(parsed as Stage2Verdict);
+  }
+  return verdicts;
+}
+
 async function readPromptfooVersion(): Promise<string | null> {
   try {
     const text = await readFile(path.join("node_modules", "promptfoo", "package.json"), "utf8");
@@ -81,23 +113,30 @@ async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   await mkdir(OUT_DIR, { recursive: true });
 
-  if (!options.fromResults) {
+  if (options.fromResults && options.fromVerdicts) {
+    throw new Error("Use either --from-results or --from-verdicts, not both.");
+  }
+  if (!options.fromResults && !options.fromVerdicts) {
     runPromptfoo(options.concurrency);
   }
 
-  let resultsText: string;
-  try {
-    resultsText = await readFile(RESULTS_FILE, "utf8");
-  } catch {
-    throw new Error(
-      `promptfoo wrote no results to ${RESULTS_FILE}. Run \`npm run eval:stage2\` and read its output.`,
-    );
-  }
-
   const cases = await loadStage2Cases();
-  const { verdicts } = extractVerdicts(JSON.parse(resultsText));
+  let verdicts: Stage2Verdict[];
+  if (options.fromVerdicts) {
+    verdicts = await readVerdictsFile();
+  } else {
+    let resultsText: string;
+    try {
+      resultsText = await readFile(RESULTS_FILE, "utf8");
+    } catch {
+      throw new Error(
+        `promptfoo wrote no results to ${RESULTS_FILE}. Run \`npm run eval:stage2\` and read its output.`,
+      );
+    }
+    verdicts = extractVerdicts(JSON.parse(resultsText)).verdicts;
+  }
   if (verdicts.length === 0) {
-    throw new Error(`${RESULTS_FILE} contains no graded questions.`);
+    throw new Error("The results contain no graded questions.");
   }
   const completed = completeVerdicts(verdicts, cases);
 

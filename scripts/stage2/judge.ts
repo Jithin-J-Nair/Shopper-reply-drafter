@@ -32,10 +32,9 @@ export const DEFAULT_JUDGE_BASE_URL = "https://openrouter.ai/api/v1";
  */
 export const JUDGE_MODEL_CANDIDATES = [
   "anthropic/claude-sonnet-4.5",
-  "anthropic/claude-sonnet-4",
   "openai/gpt-4.1",
   "openai/gpt-4o",
-  "google/gemini-2.5-flash",
+  "google/gemini-2.5-flash-lite",
 ] as const;
 
 export const JUDGE_SETTINGS = {
@@ -46,6 +45,8 @@ export const JUDGE_SETTINGS = {
   timeoutMs: 60_000,
   /** Total attempts, including a repair turn after an unparsable answer. */
   maxAttempts: 3,
+  /** Wait before retrying a request OpenRouter refused for in-flight credits. */
+  inFlightRetryMs: 3_000,
 } as const;
 
 export class JudgeConfigError extends Error {
@@ -238,6 +239,21 @@ export function normalizeVerdict(raw: JudgeVerdict): NormalizedVerdict {
   };
 }
 
+/**
+ * OpenRouter refuses a request when the reserved cost of the requests in
+ * flight exceeds the account's available credits. The refusal clears as soon
+ * as the other requests settle, so it is worth one short wait.
+ */
+export function isInFlightCreditError(error: unknown): boolean {
+  if (!(error instanceof APICallError) || error.statusCode !== 402) return false;
+  const text = `${error.message} ${typeof error.responseBody === "string" ? error.responseBody : ""}`;
+  return /in-flight/i.test(text);
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function describeUpstreamError(error: unknown): string {
   if (error instanceof APICallError) {
     const status = error.statusCode ? ` (HTTP ${error.statusCode})` : "";
@@ -288,6 +304,10 @@ export async function judgeDraft(input: JudgeInput, config: JudgeConfig): Promis
       });
       text = result.text;
     } catch (error) {
+      if (isInFlightCreditError(error) && attempt < JUDGE_SETTINGS.maxAttempts) {
+        await delay(JUDGE_SETTINGS.inFlightRetryMs);
+        continue;
+      }
       throw new JudgeUpstreamError(describeUpstreamError(error));
     }
 

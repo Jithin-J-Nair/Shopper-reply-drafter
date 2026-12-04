@@ -2,17 +2,27 @@ name: Stage 2 grading
 
 # Runs `npm run eval:stage2` on a GitHub runner: the drafter answers all 120
 # inbox questions and a judge model grades every reply. The job fails when the
-# report recommends DO NOT ADVANCE. It never starts on its own.
+# report recommends DO NOT ADVANCE.
+#
+# The verdicts are also published, gzipped and base64-encoded, on check runs of
+# the commit, so a machine that cannot download workflow artifacts can still
+# read the result back through the API.
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - arena/b94bdfe7-shopper-reply-drafter
+    paths:
+      - ".github/workflows/stage2-grading.yml"
 
 permissions:
   contents: read
+  checks: write
 
 jobs:
   grade:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -41,15 +51,67 @@ jobs:
           fi
 
       - name: Grade every reply
+        id: grade
         shell: bash
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
           JUDGE_MODEL: ${{ vars.JUDGE_MODEL }}
         run: |
-          set -o pipefail
+          set +e
           mkdir -p evals/stage2
-          npm run eval:stage2 2>&1 | tee evals/stage2/run.log
+          npm run eval:stage2 > evals/stage2/run.log 2>&1
+          code=$?
+          cat evals/stage2/run.log
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "eval:stage2 exit code: $code"
+
+      - name: Publish the verdicts
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set +e
+          fail() { echo "::error title=Stage 2::$1"; exit 1; }
+
+          if [ ! -f evals/stage2/verdicts.jsonl ]; then
+            tail -n 15 evals/stage2/run.log 2>/dev/null | while IFS= read -r line; do
+              echo "::error title=Stage 2 log::${line:0:900}"
+            done
+            fail "The run produced no verdicts file."
+          fi
+
+          {
+            echo "run: $GITHUB_RUN_ID"
+            echo "eval:stage2 exit code: ${{ steps.grade.outputs.exit_code }}"
+            echo "verdicts: $(wc -l < evals/stage2/verdicts.jsonl) lines, sha256 $(sha256sum evals/stage2/verdicts.jsonl | cut -d' ' -f1)"
+            echo "promptfoo: $(npx promptfoo --version 2>/dev/null)"
+            echo
+            [ -f draft-grading-report.md ] && sed -n '1,30p' draft-grading-report.md
+          } | head -c 20000 > /tmp/summary.txt
+          cat /tmp/summary.txt
+
+          gzip -9 -c evals/stage2/verdicts.jsonl | base64 -w0 > /tmp/text.txt
+          total=$(wc -c < /tmp/text.txt)
+          rm -f /tmp/chunk-*
+          split -b 48000 -d -a 2 /tmp/text.txt /tmp/chunk-
+          count=$(ls /tmp/chunk-* | wc -l)
+          echo "payload: $total base64 characters in $count chunk(s)"
+
+          index=0
+          for chunk in /tmp/chunk-*; do
+            index=$((index + 1))
+            jq -n --rawfile summary /tmp/summary.txt --rawfile text "$chunk" \
+              --arg name "Stage 2 verdicts $index/$count" \
+              '{name: $name, head_sha: env.SHA, status: "completed", conclusion: "neutral", output: {title: $name, summary: $summary, text: $text}}' \
+              > /tmp/payload.json
+            CREATED=$(gh api --method POST "repos/$REPO/check-runs" --input /tmp/payload.json --jq '.id' 2>&1) \
+              || fail "check run create failed for chunk $index: $CREATED"
+            echo "chunk $index/$count: check run $CREATED"
+          done
 
       - name: Write the job summary
         if: always()
@@ -72,3 +134,16 @@ jobs:
             evals/stage2/promptfoo-results.json
             evals/stage2/run.log
           if-no-files-found: warn
+
+      - name: Apply the recommendation
+        if: always()
+        shell: bash
+        env:
+          CODE: ${{ steps.grade.outputs.exit_code }}
+        run: |
+          case "$CODE" in
+            0) echo "Stage 2 recommends PASS TO PILOT." ;;
+            1) echo "::error title=Stage 2::The report recommends DO NOT ADVANCE."; exit 1 ;;
+            2) echo "::error title=Stage 2::The evaluation is incomplete: at least one reply was not graded."; exit 1 ;;
+            *) echo "::error title=Stage 2::The grading run failed before producing a report (exit $CODE)."; exit 1 ;;
+          esac
