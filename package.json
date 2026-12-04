@@ -13,7 +13,9 @@
     "test:watch": "vitest",
     "analyze:data": "tsx scripts/analyze-data.ts",
     "eval:dry": "tsx scripts/run-eval.ts --dry-run",
-    "eval": "tsx scripts/run-eval.ts"
+    "eval": "tsx scripts/run-eval.ts",
+    "eval:stage2": "tsx scripts/stage2/run.ts",
+    "eval:stage2:report": "tsx scripts/stage2/run.ts --from-results"
   },
   "dependencies": {
     "@openrouter/ai-sdk-provider": "^3.1.0",

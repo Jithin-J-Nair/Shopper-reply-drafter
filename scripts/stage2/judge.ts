@@ -1,0 +1,311 @@
+/**
+ * Judge model integration.
+ *
+ * The judge is called through OpenRouter with the Vercel AI SDK, the same
+ * client the drafter uses, but with its own key and model so that grading is
+ * independent of the model that wrote the replies:
+ *
+ *   JUDGE_MODEL_API_KEY  key for the judge (falls back to OPENROUTER_API_KEY)
+ *   JUDGE_MODEL          judge model id (otherwise the first available candidate)
+ *   JUDGE_BASE_URL       OpenAI-compatible base URL (falls back to OPENROUTER_BASE_URL)
+ *
+ * The pipeline does not trust the judge's own `final_verdict`. It recomputes
+ * the verdict from the three criteria and the hallucination flag, so the
+ * critical failure rule holds even if the judge contradicts itself.
+ */
+import { createOpenRouter } from "@openrouter/ai-sdk-provider";
+import { APICallError, generateText, type ModelMessage } from "ai";
+import { z } from "zod";
+import {
+  JUDGE_REPAIR_INSTRUCTION,
+  JUDGE_SYSTEM_PROMPT,
+  buildJudgePrompt,
+  type JudgeInput,
+} from "./rubric";
+import { JUDGE_CATEGORIES, type JudgeCategory, type JudgeVerdict, type Verdict } from "./types";
+
+export const DEFAULT_JUDGE_BASE_URL = "https://openrouter.ai/api/v1";
+
+/**
+ * Tried in order when JUDGE_MODEL is not set. The drafter writes with
+ * `openai/gpt-4o-mini`, so the judge prefers a different model family.
+ */
+export const JUDGE_MODEL_CANDIDATES = [
+  "anthropic/claude-sonnet-4.5",
+  "anthropic/claude-sonnet-4",
+  "openai/gpt-4.1",
+  "openai/gpt-4o",
+  "google/gemini-2.5-flash",
+] as const;
+
+export const JUDGE_SETTINGS = {
+  temperature: 0,
+  maxOutputTokens: 400,
+  /** Network retries inside the AI SDK. */
+  maxRetries: 2,
+  timeoutMs: 60_000,
+  /** Total attempts, including a repair turn after an unparsable answer. */
+  maxAttempts: 3,
+} as const;
+
+export class JudgeConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JudgeConfigError";
+  }
+}
+
+export class JudgeUpstreamError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JudgeUpstreamError";
+  }
+}
+
+export class JudgeOutputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JudgeOutputError";
+  }
+}
+
+export interface JudgeConfig {
+  apiKey: string;
+  /** Explicit model id, or null to pick the first available candidate. */
+  model: string | null;
+  baseUrl: string;
+  appTitle: string;
+  appUrl: string | null;
+}
+
+export function readJudgeConfig(env: Record<string, string | undefined> = process.env): JudgeConfig {
+  const apiKey = env.JUDGE_MODEL_API_KEY?.trim() || env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) {
+    throw new JudgeConfigError(
+      "JUDGE_MODEL_API_KEY is not set and there is no OPENROUTER_API_KEY to fall back on.",
+    );
+  }
+  return {
+    apiKey,
+    model: env.JUDGE_MODEL?.trim() || null,
+    baseUrl:
+      env.JUDGE_BASE_URL?.trim() || env.OPENROUTER_BASE_URL?.trim() || DEFAULT_JUDGE_BASE_URL,
+    appTitle: env.JUDGE_APP_TITLE?.trim() || "Shopper Reply Drafter - Stage 2 judge",
+    appUrl: env.OPENROUTER_APP_URL?.trim() || null,
+  };
+}
+
+export type ModelLister = (config: JudgeConfig) => Promise<Set<string>>;
+
+async function listModelIds(config: JudgeConfig): Promise<Set<string>> {
+  let response: Response;
+  try {
+    response = await fetch(`${config.baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${config.apiKey}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    throw new JudgeUpstreamError(
+      `Could not list models at ${config.baseUrl}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!response.ok) {
+    throw new JudgeUpstreamError(`Could not list models at ${config.baseUrl} (HTTP ${response.status}).`);
+  }
+  const body = (await response.json()) as { data?: { id?: unknown }[] };
+  const ids = new Set<string>();
+  for (const model of body.data ?? []) {
+    if (typeof model.id === "string") ids.add(model.id);
+  }
+  return ids;
+}
+
+let resolvedModel: Promise<string> | null = null;
+
+/** The judge model for this process. Resolved once. */
+export function resolveJudgeModel(
+  config: JudgeConfig,
+  list: ModelLister = listModelIds,
+): Promise<string> {
+  resolvedModel ??= (async () => {
+    if (config.model) return config.model;
+    const available = await list(config);
+    const chosen = JUDGE_MODEL_CANDIDATES.find((candidate) => available.has(candidate));
+    if (!chosen) {
+      throw new JudgeConfigError(
+        `None of the judge model candidates is available: ${JUDGE_MODEL_CANDIDATES.join(", ")}. Set JUDGE_MODEL to a model your account can use.`,
+      );
+    }
+    return chosen;
+  })().catch((error: unknown) => {
+    resolvedModel = null;
+    throw error;
+  });
+  return resolvedModel;
+}
+
+/** Test helper: forgets the resolved model. */
+export function resetJudgeModel(): void {
+  resolvedModel = null;
+}
+
+const verdictEnum = z
+  .string()
+  .trim()
+  .transform((value) => value.toUpperCase())
+  .pipe(z.enum(["PASS", "FAIL"]));
+
+const RawVerdictSchema = z.object({
+  groundedness: verdictEnum,
+  accuracy: verdictEnum,
+  merchant_ready: verdictEnum,
+  final_verdict: verdictEnum,
+  reason: z.string().trim().min(1).max(600),
+  hallucination: z
+    .union([z.boolean(), z.enum(["true", "false"])])
+    .transform((value) => value === true || value === "true"),
+  failure_category: z
+    .union([z.string(), z.null()])
+    .optional()
+    .transform((value) => {
+      if (value == null) return null;
+      const normalized = value.trim().toLowerCase();
+      // An unknown category becomes null here and "other" in normalizeVerdict.
+      return isJudgeCategory(normalized) ? normalized : null;
+    }),
+});
+
+/** Pulls the JSON object out of a model answer that may be fenced or padded. */
+function extractJsonObject(text: string): unknown {
+  const withoutFence = text.replace(/```(?:json)?/gi, "");
+  const start = withoutFence.indexOf("{");
+  const end = withoutFence.lastIndexOf("}");
+  if (start === -1 || end <= start) {
+    throw new JudgeOutputError("The judge answer contains no JSON object.");
+  }
+  try {
+    return JSON.parse(withoutFence.slice(start, end + 1));
+  } catch (error) {
+    throw new JudgeOutputError(
+      `The judge answer is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/** Parses and validates the judge's answer. Throws JudgeOutputError when it is unusable. */
+export function parseJudgeOutput(text: string): JudgeVerdict {
+  const parsed = RawVerdictSchema.safeParse(extractJsonObject(text));
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new JudgeOutputError(
+      `The judge answer does not match the required format: ${issue?.path.join(".") || "root"} ${issue?.message ?? "is invalid"}`,
+    );
+  }
+  return parsed.data;
+}
+
+export function isJudgeCategory(value: string | null): value is JudgeCategory {
+  return value !== null && (JUDGE_CATEGORIES as readonly string[]).includes(value);
+}
+
+/** The critical failure rule: any failed criterion or any hallucination is a FAIL. */
+export function computeVerdict(
+  verdict: Pick<JudgeVerdict, "groundedness" | "accuracy" | "merchant_ready" | "hallucination">,
+): Verdict {
+  const allPass =
+    verdict.groundedness === "PASS" &&
+    verdict.accuracy === "PASS" &&
+    verdict.merchant_ready === "PASS";
+  return allPass && !verdict.hallucination ? "PASS" : "FAIL";
+}
+
+export interface NormalizedVerdict extends JudgeVerdict {
+  judge_final_verdict: Verdict;
+  verdict_overridden: boolean;
+}
+
+/** Recomputes the verdict and makes sure a failed reply has a category. */
+export function normalizeVerdict(raw: JudgeVerdict): NormalizedVerdict {
+  const finalVerdict = computeVerdict(raw);
+  const failureCategory =
+    finalVerdict === "PASS" ? null : isJudgeCategory(raw.failure_category) ? raw.failure_category : "other";
+  return {
+    ...raw,
+    final_verdict: finalVerdict,
+    failure_category: failureCategory,
+    judge_final_verdict: raw.final_verdict,
+    verdict_overridden: raw.final_verdict !== finalVerdict,
+  };
+}
+
+function describeUpstreamError(error: unknown): string {
+  if (error instanceof APICallError) {
+    const status = error.statusCode ? ` (HTTP ${error.statusCode})` : "";
+    const body = typeof error.responseBody === "string" ? error.responseBody.slice(0, 200) : "";
+    return `The judge provider rejected the request${status}: ${error.message}${body ? ` ${body}` : ""}`;
+  }
+  if (error instanceof Error) return `The judge call failed: ${error.message}`;
+  return "The judge call failed for an unknown reason.";
+}
+
+export interface JudgeOutcome {
+  verdict: NormalizedVerdict;
+  model: string;
+  latencyMs: number;
+  attempts: number;
+}
+
+/**
+ * Grades one reply. Network failures are retried by the AI SDK; an answer that
+ * cannot be parsed is followed by one repair turn per remaining attempt.
+ */
+export async function judgeDraft(input: JudgeInput, config: JudgeConfig): Promise<JudgeOutcome> {
+  const model = await resolveJudgeModel(config);
+  const provider = createOpenRouter({
+    apiKey: config.apiKey,
+    baseURL: config.baseUrl,
+    appName: config.appTitle,
+    appUrl: config.appUrl ?? undefined,
+  });
+
+  // The system prompt travels as the `system` option; `messages` carries the
+  // question and, after an unparsable answer, the repair turn.
+  const messages: ModelMessage[] = [{ role: "user", content: buildJudgePrompt(input) }];
+
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= JUDGE_SETTINGS.maxAttempts; attempt += 1) {
+    const startedAt = Date.now();
+    let text: string;
+    try {
+      const result = await generateText({
+        model: provider.chat(model),
+        system: JUDGE_SYSTEM_PROMPT,
+        messages,
+        temperature: JUDGE_SETTINGS.temperature,
+        maxOutputTokens: JUDGE_SETTINGS.maxOutputTokens,
+        maxRetries: JUDGE_SETTINGS.maxRetries,
+        timeout: JUDGE_SETTINGS.timeoutMs,
+      });
+      text = result.text;
+    } catch (error) {
+      throw new JudgeUpstreamError(describeUpstreamError(error));
+    }
+
+    try {
+      const verdict = normalizeVerdict(parseJudgeOutput(text));
+      return { verdict, model, latencyMs: Date.now() - startedAt, attempts: attempt };
+    } catch (error) {
+      lastError = error;
+      messages.push(
+        { role: "assistant", content: text },
+        { role: "user", content: JUDGE_REPAIR_INSTRUCTION },
+      );
+    }
+  }
+
+  throw new JudgeOutputError(
+    `The judge did not return a usable verdict after ${JUDGE_SETTINGS.maxAttempts} attempts: ${
+      lastError instanceof Error ? lastError.message : String(lastError)
+    }`,
+  );
+}

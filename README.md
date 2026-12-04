@@ -40,10 +40,12 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (135 tests, no network) |
+| `npm test` | Vitest suite (189 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
+| `npm run eval:stage2` | Stage 2: drafts all 120 replies, has a judge model grade each one and writes `draft-grading-report.md` |
+| `npm run eval:stage2:report` | Rebuilds the report from the last promptfoo results |
 
 ## Environment variables
 
@@ -314,6 +316,36 @@ The results are the `eval-results` artifact of the workflow run and, in the
 development workspace, `evals/results/2026-12-04T14-15-40-995Z.jsonl`. Results
 are not committed.
 
+## Stage 2: grading the replies
+
+`npm run eval:stage2` answers one question about every reply the drafter
+produces for the 120 inbox questions: could a merchant send it as it is?
+
+A second model judges each reply on groundedness, accuracy and merchant
+readiness. promptfoo runs the cases (`promptfooconfig.yaml`); its provider calls
+the drafter and its assertion calls the judge. The judge sees the same product
+data block the drafter was given, the shopper's question and the draft. It never
+sees the inbox labels.
+
+- Judge prompt: `scripts/stage2/rubric.ts`
+- Judge client and the critical failure rule: `scripts/stage2/judge.ts`
+- Report: `draft-grading-report.md`, written by the run
+- Raw verdicts: `evals/stage2/verdicts.jsonl`
+- Launch bar: 85% send-ready; hallucinations at 2% or more are a stop signal
+
+The pipeline does not take the judge's own `final_verdict` on trust. It
+recomputes the verdict: a reply passes only when all three criteria are PASS and
+the hallucination flag is false. A reply that could not be graded is recorded as
+a FAIL and counted as ungraded.
+
+Environment: `JUDGE_MODEL_API_KEY` (falls back to `OPENROUTER_API_KEY`) and
+`JUDGE_MODEL` (default: the first available candidate listed in
+`scripts/stage2/judge.ts`). To grade a frozen run instead of drafting again:
+`STAGE2_DRAFTS_FILE=evals/results/<run>.jsonl npm run eval:stage2`.
+
+The `Stage 2 grading` workflow runs the same command on a GitHub runner and
+uploads the report as an artifact.
+
 ## API
 
 `POST /api/draft`
@@ -357,7 +389,12 @@ types/                    product, inbox, draft
 data/
   catalog/product-pages.csv
   inbox/shopper-questions.csv
-scripts/                  analyze-data.ts, run-eval.ts
+scripts/
+  analyze-data.ts, run-eval.ts
+  stage2/                 judge prompt, judge client, drafter provider,
+                          report builder, promptfoo glue
+promptfooconfig.yaml      Stage 2 evaluation (120 inbox questions)
+draft-grading-report.md   Stage 2 report, written by `npm run eval:stage2`
 tests/                    Vitest suite
 ```
 
@@ -366,10 +403,11 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 135 tests against the real catalog file and a stub model. They
+`npm test` runs 189 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
-evidence selection, the prompt template, both guardrails, the draft service and
-the API route.
+evidence selection, the prompt template, both guardrails, the draft service, the
+API route, and the Stage 2 pipeline (judge output parsing, the critical failure
+rule, the report numbers and the pass bar).
 
 ## Limitations
 

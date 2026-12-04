@@ -1,0 +1,74 @@
+name: Stage 2 grading
+
+# Runs `npm run eval:stage2` on a GitHub runner: the drafter answers all 120
+# inbox questions and a judge model grades every reply. The job fails when the
+# report recommends DO NOT ADVANCE. It never starts on its own.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Check the keys
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ] && [ -z "$JUDGE_MODEL_API_KEY" ]; then
+            echo "Neither OPENROUTER_API_KEY nor JUDGE_MODEL_API_KEY is set as a repository secret." >&2
+            exit 1
+          fi
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::warning title=Stage 2::OPENROUTER_API_KEY is not set, so the drafter cannot run."
+          fi
+          if [ -z "$JUDGE_MODEL_API_KEY" ]; then
+            echo "The judge will use OPENROUTER_API_KEY."
+          fi
+
+      - name: Grade every reply
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
+          JUDGE_MODEL: ${{ vars.JUDGE_MODEL }}
+        run: |
+          set -o pipefail
+          mkdir -p evals/stage2
+          npm run eval:stage2 2>&1 | tee evals/stage2/run.log
+
+      - name: Write the job summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f draft-grading-report.md ]; then
+            cat draft-grading-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Stage 2 produced no report." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage2-grading
+          path: |
+            draft-grading-report.md
+            evals/stage2/verdicts.jsonl
+            evals/stage2/promptfoo-results.json
+            evals/stage2/run.log
+          if-no-files-found: warn

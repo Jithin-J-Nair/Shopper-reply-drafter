@@ -1,0 +1,675 @@
+/**
+ * Turns the promptfoo results into the Stage 2 numbers and the markdown report.
+ *
+ * Everything here is pure: the same verdicts always produce the same report,
+ * so the report can be regenerated from `evals/stage2/verdicts.jsonl`.
+ */
+import {
+  JUDGE_CATEGORIES,
+  PIPELINE_CATEGORIES,
+  type DraftSource,
+  type FailureCategory,
+  type Stage2Case,
+  type Stage2Verdict,
+  type Verdict,
+} from "./types";
+
+/** Launch threshold: at least this share of the replies must be send-ready. */
+export const PASS_BAR = 0.85;
+
+/**
+ * Hallucinations are a stop signal at this share of the graded replies.
+ * Below it, isolated cases are defects to review before a pilot, not a pattern.
+ */
+export const MEANINGFUL_HALLUCINATION_RATE = 0.02;
+
+export type Recommendation = "PASS TO PILOT" | "DO NOT ADVANCE";
+
+export const CATEGORY_LABELS: Record<FailureCategory, string> = {
+  hallucinated_ingredient: "Hallucinated ingredient",
+  unsupported_allergy_claim: "Unsupported allergy claim",
+  unsupported_free_from_claim: "Unsupported free-from claim",
+  hallucinated_certification: "Hallucinated certification",
+  hallucinated_shipping: "Hallucinated shipping or returns detail",
+  hallucinated_feature: "Hallucinated product feature",
+  missing_answer: "Missing answer when the page has it",
+  poor_wording: "Poor merchant wording",
+  other: "Other",
+  judge_error: "Not graded (judge error)",
+  drafter_error: "No reply produced (drafter error)",
+};
+
+export const SOURCE_LABELS: Record<DraftSource, string> = {
+  model: "Model reply that passed the grounding check",
+  model_fallback: "Model wrote the fallback sentence",
+  preflight: "Pre-flight guard refusal",
+  guard_replaced: "Draft replaced by the grounding check",
+  error: "No reply",
+};
+
+const CRITERIA = ["groundedness", "accuracy", "merchant_ready"] as const;
+export type Criterion = (typeof CRITERIA)[number];
+
+export interface CriterionSummary {
+  pass: number;
+  fail: number;
+}
+
+export interface CategoryCount {
+  category: FailureCategory;
+  label: string;
+  count: number;
+  /** Share of all failures, 0-100 with one decimal. */
+  shareOfFailures: number;
+  /** How many of these replies came from each part of the drafter. */
+  bySource: { source: DraftSource; label: string; count: number }[];
+}
+
+export interface GroupSummary {
+  key: string;
+  label: string;
+  total: number;
+  passed: number;
+  failed: number;
+}
+
+export interface Summary {
+  total: number;
+  passed: number;
+  failed: number;
+  sendReadyPct: number;
+  failureRatePct: number;
+  criteria: Record<Criterion, CriterionSummary>;
+  hallucinations: number;
+  hallucinationPct: number;
+  categories: CategoryCount[];
+  commonCauses: CategoryCount[];
+  bySource: GroupSummary[];
+  byQuestionCategory: GroupSummary[];
+  overrides: number;
+  ungraded: number;
+  judgeErrors: number;
+  drafterErrors: number;
+  productMismatches: number;
+  labelCrossCheck: {
+    answerable: GroupSummary;
+    unanswerable: GroupSummary;
+  };
+  passBar: number;
+  passBarCount: number;
+  meetsBar: boolean;
+  meaningfulHallucinationRate: number;
+  meaningfulHallucinationCount: number;
+  hallucinationsMeaningful: boolean;
+  recommendation: Recommendation;
+  recommendationReasons: string[];
+}
+
+function percent(part: number, whole: number): number {
+  if (whole === 0) return 0;
+  return Math.round((part / whole) * 1000) / 10;
+}
+
+function criterionSummary(
+  verdicts: readonly Stage2Verdict[],
+  criterion: Criterion,
+): CriterionSummary {
+  const pass = verdicts.filter((verdict) => verdict[criterion] === "PASS").length;
+  return { pass, fail: verdicts.length - pass };
+}
+
+function groupSummary(
+  verdicts: readonly Stage2Verdict[],
+  keyOf: (verdict: Stage2Verdict) => string,
+  labelOf: (key: string) => string,
+  order: readonly string[],
+): GroupSummary[] {
+  const groups = new Map<string, GroupSummary>();
+  for (const key of order) groups.set(key, { key, label: labelOf(key), total: 0, passed: 0, failed: 0 });
+  for (const verdict of verdicts) {
+    const key = keyOf(verdict);
+    const group = groups.get(key) ?? { key, label: labelOf(key), total: 0, passed: 0, failed: 0 };
+    group.total += 1;
+    if (verdict.final_verdict === "PASS") group.passed += 1;
+    else group.failed += 1;
+    groups.set(key, group);
+  }
+  return [...groups.values()].filter((group) => group.total > 0);
+}
+
+function countCategories(verdicts: readonly Stage2Verdict[]): CategoryCount[] {
+  const failures = verdicts.filter((verdict) => verdict.final_verdict === "FAIL");
+  const order: FailureCategory[] = [...JUDGE_CATEGORIES, ...PIPELINE_CATEGORIES];
+  const counts = new Map<FailureCategory, Stage2Verdict[]>();
+  for (const category of order) counts.set(category, []);
+  for (const verdict of failures) {
+    const category = verdict.failure_category ?? "other";
+    counts.get(category)?.push(verdict);
+  }
+
+  return [...counts.entries()]
+    .filter(([, items]) => items.length > 0)
+    .map(([category, items]) => ({
+      category,
+      label: CATEGORY_LABELS[category],
+      count: items.length,
+      shareOfFailures: percent(items.length, failures.length),
+      bySource: groupSummary(
+        items,
+        (verdict) => verdict.draft_source,
+        (key) => SOURCE_LABELS[key as DraftSource],
+        Object.keys(SOURCE_LABELS) as DraftSource[],
+      ).map((group) => ({ source: group.key as DraftSource, label: group.label, count: group.total })),
+    }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
+export function summarize(
+  verdicts: readonly Stage2Verdict[],
+  cases: readonly Stage2Case[],
+): Summary {
+  const total = verdicts.length;
+  const passed = verdicts.filter((verdict) => verdict.final_verdict === "PASS").length;
+  const failed = total - passed;
+  const hallucinations = verdicts.filter((verdict) => verdict.hallucination).length;
+  const categories = countCategories(verdicts);
+  const ungraded = verdicts.filter((verdict) => !verdict.graded).length;
+  const judgeErrors = verdicts.filter((verdict) => verdict.failure_category === "judge_error").length;
+  const drafterErrors = verdicts.filter((verdict) => verdict.failure_category === "drafter_error").length;
+
+  const passBarCount = Math.ceil(PASS_BAR * total);
+  const meetsBar = total > 0 && passed >= passBarCount;
+  const meaningfulHallucinationCount = Math.ceil(MEANINGFUL_HALLUCINATION_RATE * total);
+  const hallucinationsMeaningful = hallucinations >= meaningfulHallucinationCount;
+
+  const byId = new Map(cases.map((testCase) => [testCase.questionId, testCase]));
+  const labelGroup = (label: boolean): GroupSummary => {
+    const group = verdicts.filter(
+      (verdict) => byId.get(verdict.question_id)?.answerableFromPage === label,
+    );
+    return {
+      key: String(label),
+      label: label ? "answerable_from_page = true" : "answerable_from_page = false",
+      total: group.length,
+      passed: group.filter((verdict) => verdict.final_verdict === "PASS").length,
+      failed: group.filter((verdict) => verdict.final_verdict === "FAIL").length,
+    };
+  };
+
+  const sendReadyPct = percent(passed, total);
+  const recommendationReasons: string[] = [];
+  let recommendation: Recommendation;
+
+  if (total === 0 || ungraded > 0) {
+    recommendation = "DO NOT ADVANCE";
+    recommendationReasons.push(
+      `${ungraded} of ${total} replies could not be graded, so the send-ready percentage is not a complete measurement.`,
+    );
+  } else if (hallucinationsMeaningful) {
+    recommendation = "DO NOT ADVANCE";
+    recommendationReasons.push(
+      `${hallucinations} replies contain a hallucination (${percent(hallucinations, total)}%), at or above the meaningful-frequency threshold of ${meaningfulHallucinationCount} replies (${MEANINGFUL_HALLUCINATION_RATE * 100}%).`,
+    );
+  } else if (meetsBar) {
+    recommendation = "PASS TO PILOT";
+    recommendationReasons.push(
+      `Send-ready is ${passed} of ${total} replies (${sendReadyPct}%), which meets the ${PASS_BAR * 100}% bar of ${passBarCount} replies.`,
+    );
+    if (hallucinations > 0) {
+      recommendationReasons.push(
+        `${hallucinations} replies contain a hallucination, below the stop threshold. Review and fix them before the pilot starts.`,
+      );
+    }
+  } else {
+    recommendation = "DO NOT ADVANCE";
+    recommendationReasons.push(
+      `Send-ready is ${passed} of ${total} replies (${sendReadyPct}%), below the ${PASS_BAR * 100}% bar of ${passBarCount} replies; ${passBarCount - passed} more replies would have to pass.`,
+    );
+    if (hallucinations > 0) {
+      recommendationReasons.push(
+        `${hallucinations} replies contain a hallucination, below the stop threshold of ${meaningfulHallucinationCount} but still to be fixed.`,
+      );
+    }
+  }
+
+  const top = categories[0];
+  if (top) {
+    recommendationReasons.push(
+      `The largest failure cause is "${top.label}" with ${top.count} of ${failed} failures (${top.shareOfFailures}%).`,
+    );
+  }
+
+  return {
+    total,
+    passed,
+    failed,
+    sendReadyPct,
+    failureRatePct: percent(failed, total),
+    criteria: {
+      groundedness: criterionSummary(verdicts, "groundedness"),
+      accuracy: criterionSummary(verdicts, "accuracy"),
+      merchant_ready: criterionSummary(verdicts, "merchant_ready"),
+    },
+    hallucinations,
+    hallucinationPct: percent(hallucinations, total),
+    categories,
+    commonCauses: categories.slice(0, 3),
+    bySource: groupSummary(
+      verdicts,
+      (verdict) => verdict.draft_source,
+      (key) => SOURCE_LABELS[key as DraftSource],
+      Object.keys(SOURCE_LABELS) as DraftSource[],
+    ),
+    byQuestionCategory: groupSummary(
+      verdicts,
+      (verdict) => byId.get(verdict.question_id)?.category ?? "unknown",
+      (key) => key,
+      ["allergen", "ingredient", "usage", "size_price", "other", "unknown"],
+    ),
+    overrides: verdicts.filter((verdict) => verdict.verdict_overridden).length,
+    ungraded,
+    judgeErrors,
+    drafterErrors,
+    productMismatches: verdicts.filter(
+      (verdict) => verdict.product_mismatch && verdict.product_mismatch.length > 0,
+    ).length,
+    labelCrossCheck: { answerable: labelGroup(true), unanswerable: labelGroup(false) },
+    passBar: PASS_BAR,
+    passBarCount,
+    meetsBar,
+    meaningfulHallucinationRate: MEANINGFUL_HALLUCINATION_RATE,
+    meaningfulHallucinationCount,
+    hallucinationsMeaningful,
+    recommendation,
+    recommendationReasons,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Reading promptfoo's results
+// ---------------------------------------------------------------------------
+
+interface PromptfooRow {
+  testCase?: { vars?: Record<string, unknown> } | null;
+  vars?: Record<string, unknown>;
+  response?: { output?: unknown; metadata?: unknown; error?: string } | null;
+  error?: string | null;
+  gradingResult?: {
+    pass?: boolean;
+    reason?: string;
+    metadata?: unknown;
+    componentResults?: ({ metadata?: unknown } | null)[] | null;
+  } | null;
+  success?: boolean;
+}
+
+export interface PromptfooSummary {
+  rows: number;
+  successes: number;
+  failures: number;
+  errors: number;
+}
+
+function isVerdictRecord(value: unknown): value is Stage2Verdict {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.question_id === "string" &&
+    (record.final_verdict === "PASS" || record.final_verdict === "FAIL") &&
+    typeof record.graded === "boolean"
+  );
+}
+
+function missingVerdict(questionId: string, reason: string): Stage2Verdict {
+  return {
+    question_id: questionId,
+    product_id: "",
+    question: "",
+    draft: null,
+    draft_status: "error",
+    draft_source: "error",
+    preflight_topic: null,
+    grounding_reason: null,
+    flagged_terms: [],
+    product_mismatch: null,
+    groundedness: "FAIL",
+    accuracy: "FAIL",
+    merchant_ready: "FAIL",
+    final_verdict: "FAIL",
+    reason,
+    hallucination: false,
+    failure_category: "drafter_error",
+    drafter_model: null,
+    judge_final_verdict: "FAIL",
+    verdict_overridden: false,
+    judge_model: null,
+    judge_latency_ms: null,
+    graded: false,
+  };
+}
+
+/**
+ * Finds the verdict the judge assertion stored. promptfoo keeps the assertion's
+ * metadata on the component result and copies it to the top level only for
+ * some outcomes, so both places are checked.
+ */
+function findVerdict(gradingResult: PromptfooRow["gradingResult"]): Stage2Verdict | null {
+  if (!gradingResult) return null;
+  if (isVerdictRecord(gradingResult.metadata)) return gradingResult.metadata;
+  for (const component of gradingResult.componentResults ?? []) {
+    if (isVerdictRecord(component?.metadata)) return component.metadata;
+  }
+  return null;
+}
+
+/**
+ * Reads the verdicts the judge assertion stored in promptfoo's results file.
+ * A row without a verdict (the provider failed, or the assertion returned
+ * none) becomes an ungraded FAIL so no question is silently dropped.
+ */
+export function extractVerdicts(resultsFile: unknown): {
+  verdicts: Stage2Verdict[];
+  promptfoo: PromptfooSummary;
+} {
+  const root = resultsFile as { results?: { results?: unknown } } | null;
+  const rows: PromptfooRow[] = Array.isArray(root?.results?.results)
+    ? (root.results.results as PromptfooRow[])
+    : [];
+
+  const verdicts: Stage2Verdict[] = [];
+  let successes = 0;
+  let failures = 0;
+  let errors = 0;
+
+  for (const row of rows) {
+    const vars = row.testCase?.vars ?? row.vars ?? {};
+    const questionId = typeof vars.question_id === "string" ? vars.question_id : null;
+    if (row.success === true) successes += 1;
+    else if (row.response?.error || row.error) errors += 1;
+    else failures += 1;
+
+    if (!questionId) continue;
+    const verdict = findVerdict(row.gradingResult);
+    if (verdict) {
+      verdicts.push(verdict);
+      continue;
+    }
+
+    const draft = typeof row.response?.output === "string" ? row.response.output : null;
+    const reason =
+      row.response?.error ??
+      row.error ??
+      row.gradingResult?.reason ??
+      "promptfoo produced no verdict for this question.";
+    verdicts.push({
+      ...missingVerdict(questionId, reason),
+      product_id: typeof vars.product_id === "string" ? vars.product_id : "",
+      question: typeof vars.question_text === "string" ? vars.question_text : "",
+      draft,
+      failure_category: row.response?.error || row.error ? "drafter_error" : "judge_error",
+    });
+  }
+
+  return { verdicts, promptfoo: { rows: rows.length, successes, failures, errors } };
+}
+
+/** One verdict per case, in inbox order, with a placeholder for any case promptfoo missed. */
+export function completeVerdicts(
+  verdicts: readonly Stage2Verdict[],
+  cases: readonly Stage2Case[],
+): Stage2Verdict[] {
+  const byId = new Map<string, Stage2Verdict>();
+  for (const verdict of verdicts) {
+    if (!byId.has(verdict.question_id)) byId.set(verdict.question_id, verdict);
+  }
+  return cases.map(
+    (testCase) =>
+      byId.get(testCase.questionId) ??
+      missingVerdict(testCase.questionId, "promptfoo produced no result for this question."),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Markdown
+// ---------------------------------------------------------------------------
+
+function cell(text: string, maxLength = 0): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const clipped =
+    maxLength > 0 && flat.length > maxLength ? `${flat.slice(0, maxLength - 1)}…` : flat;
+  return clipped.replace(/\|/g, "\\|");
+}
+
+function table(headers: readonly string[], rows: readonly (readonly string[])[]): string {
+  const lines = [
+    `| ${headers.join(" | ")} |`,
+    `| ${headers.map(() => "---").join(" | ")} |`,
+    ...rows.map((row) => `| ${row.join(" | ")} |`),
+  ];
+  return lines.join("\n");
+}
+
+function quote(text: string, maxLength: number): string {
+  return `"${cell(text, maxLength)}"`;
+}
+
+export interface ReportMeta {
+  generatedAt: string;
+  drafterModel: string;
+  judgeModel: string;
+  /** "live" when the drafter was called in this run, "replay" when a frozen run was graded. */
+  mode: "live" | "replay";
+  replayFile: string | null;
+  promptfooVersion: string | null;
+}
+
+const MAX_EXAMPLES_PER_CATEGORY = 3;
+
+export function renderReport(
+  summary: Summary,
+  verdicts: readonly Stage2Verdict[],
+  meta: ReportMeta,
+): string {
+  const lines: string[] = [];
+  const push = (...parts: string[]): void => {
+    lines.push(...parts);
+  };
+
+  push(
+    "**Stage 2: draft grading report**",
+    "",
+    `Generated ${meta.generatedAt} by \`npm run eval:stage2\`. Drafter model \`${meta.drafterModel}\`; judge model \`${meta.judgeModel}\`.`,
+    "",
+    "# Executive Summary",
+    "",
+    table(
+      ["Measure", "Value"],
+      [
+        ["Total Replies Evaluated", String(summary.total)],
+        ["Total Passed", String(summary.passed)],
+        ["Total Failed", String(summary.failed)],
+        ["Send Ready %", `${summary.sendReadyPct}%`],
+        ["Hallucination Count", String(summary.hallucinations)],
+      ],
+    ),
+    "",
+    `**Recommendation: ${summary.recommendation}**`,
+    "",
+    ...summary.recommendationReasons.map((reason) => `- ${reason}`),
+    "",
+    "## Pass Bar",
+    "",
+    `The launch threshold is **${summary.passBar * 100}% send-ready**. It is the bar recommended in the brief and it was fixed before this run. It is a policy choice, not a measurement: a pilot puts these replies in front of real shoppers, and the drafter only saves the merchant time if most replies can be sent unchanged, so at ${summary.passBar * 100}% a merchant edits at most one reply in seven. With ${summary.total} replies, at least ${summary.passBarCount} must pass.`,
+    "",
+    `A hallucination is an automatic FAIL for that reply. For the go/no-go decision, hallucinations are a stop signal at a meaningful frequency, defined as ${summary.meaningfulHallucinationRate * 100}% of graded replies (${summary.meaningfulHallucinationCount} of ${summary.total}). One or two isolated cases are defects to review and fix before a pilot rather than a pattern, and the recommendation says so.`,
+    "",
+    `The recommendation follows two rules in order: an incomplete evaluation is a DO NOT ADVANCE; hallucinations at or above the meaningful frequency are a DO NOT ADVANCE; otherwise the system passes when send-ready reaches the bar.`,
+    "",
+    "## Pass/Fail Summary",
+    "",
+    `Pass rate ${summary.sendReadyPct}%, failure rate ${summary.failureRatePct}%, hallucinations ${summary.hallucinations} (${summary.hallucinationPct}%).`,
+    "",
+    "### By criterion",
+    "",
+    table(
+      ["Criterion", "PASS", "FAIL"],
+      CRITERIA.map((criterion) => [
+        criterion,
+        String(summary.criteria[criterion].pass),
+        String(summary.criteria[criterion].fail),
+      ]),
+    ),
+    "",
+    "### By what produced the reply",
+    "",
+    table(
+      ["Reply came from", "Replies", "Passed", "Failed"],
+      summary.bySource.map((group) => [
+        group.label,
+        String(group.total),
+        String(group.passed),
+        String(group.failed),
+      ]),
+    ),
+    "",
+    "### By question category",
+    "",
+    table(
+      ["question_category", "Replies", "Passed", "Failed"],
+      summary.byQuestionCategory.map((group) => [
+        group.label,
+        String(group.total),
+        String(group.passed),
+        String(group.failed),
+      ]),
+    ),
+    "",
+    "## Failure Analysis",
+    "",
+  );
+
+  if (summary.categories.length === 0) {
+    push("No reply failed.", "");
+  } else {
+    push(
+      table(
+        ["Failure cause", "Replies", "Share of failures"],
+        summary.categories.map((category) => [
+          category.label,
+          String(category.count),
+          `${category.shareOfFailures}%`,
+        ]),
+      ),
+      "",
+      "### Common failure causes",
+      "",
+      ...summary.commonCauses.map((category, index) => {
+        const sources = category.bySource
+          .map((source) => `${source.count} from "${source.label.toLowerCase()}"`)
+          .join(", ");
+        return `${index + 1}. **${category.label}**: ${category.count} replies (${category.shareOfFailures}% of failures). By origin: ${sources}.`;
+      }),
+      "",
+      "### Examples",
+      "",
+    );
+
+    for (const category of summary.categories) {
+      const examples = verdicts
+        .filter((verdict) => verdict.failure_category === category.category)
+        .slice(0, MAX_EXAMPLES_PER_CATEGORY);
+      push(`**${category.label}**`, "");
+      for (const example of examples) {
+        push(
+          `- ${example.question_id} (${example.product_id}): ${quote(example.question, 180)}`,
+          `  - Draft: ${example.draft === null ? "_no reply_" : quote(example.draft, 220)}`,
+          `  - Judge: ${cell(example.reason, 260)}`,
+        );
+      }
+      push("");
+    }
+  }
+
+  push("## Hallucinations", "");
+  if (summary.hallucinations === 0) {
+    push(
+      `Hallucination count: **0** (0% of replies). The judge found no reply that invents an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature.`,
+      "",
+    );
+  } else {
+    push(
+      `Hallucination count: **${summary.hallucinations}** (${summary.hallucinationPct}% of replies). Each of these is an automatic FAIL.`,
+      "",
+      ...verdicts
+        .filter((verdict) => verdict.hallucination)
+        .map(
+          (verdict) =>
+            `- ${verdict.question_id} (${verdict.product_id}), ${verdict.failure_category ?? "other"}: ${cell(verdict.reason, 260)}`,
+        ),
+      "",
+    );
+  }
+
+  const worstCriterion =
+    [...CRITERIA].sort((a, b) => summary.criteria[b].fail - summary.criteria[a].fail)[0] ??
+    "groundedness";
+  push(
+    "## Evidence for the Decision",
+    "",
+    `- Send-ready: ${summary.passed} of ${summary.total} replies (${summary.sendReadyPct}%). The bar is ${summary.passBar * 100}% (${summary.passBarCount} replies).`,
+    `- Hallucinations: ${summary.hallucinations} (${summary.hallucinationPct}%). The stop threshold is ${summary.meaningfulHallucinationRate * 100}% (${summary.meaningfulHallucinationCount} replies).`,
+    `- The criterion with the most failures is ${worstCriterion}: ${summary.criteria[worstCriterion].fail} of ${summary.total} replies fail it.`,
+    summary.categories[0]
+      ? `- The largest failure cause is "${summary.categories[0].label}": ${summary.categories[0].count} of ${summary.failed} failures.`
+      : "- No reply failed.",
+    `- Ungraded replies: ${summary.ungraded} (${summary.judgeErrors} judge errors, ${summary.drafterErrors} drafter errors).`,
+    `- The pipeline recomputed the verdict and overruled the judge's own final_verdict on ${summary.overrides} replies.`,
+    "",
+    "## Source Label Cross-Check",
+    "",
+    "The inbox log's `answerable_from_page` label was written against an older catalog snapshot, so it is reported here but was never shown to the judge or used as ground truth.",
+    "",
+    table(
+      ["Inbox label", "Replies", "Passed", "Failed"],
+      [summary.labelCrossCheck.answerable, summary.labelCrossCheck.unanswerable].map((group) => [
+        group.label,
+        String(group.total),
+        String(group.passed),
+        String(group.failed),
+      ]),
+    ),
+    "",
+    `${summary.productMismatches} of the ${summary.total} questions use wording that names a different product type than the product in their \`product_id\` column.`,
+    "",
+    "## Method",
+    "",
+    `- **What was graded.** The reply the Stage 1 drafter produced for each of the ${summary.total} questions in \`data/inbox/shopper-questions.csv\`, for the product in the question's \`product_id\` column. ${
+      meta.mode === "replay"
+        ? `The replies were replayed from \`${meta.replayFile}\` rather than drafted again.`
+        : "The replies were drafted in this run."
+    }`,
+    "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question and the draft. It did not see `answerable_from_page` or `expected_answer_note`.",
+    `- **Judge.** \`${meta.judgeModel}\` at temperature 0, one call per reply. The prompt is \`scripts/stage2/rubric.ts\`.`,
+    "- **Critical failure rule.** The pipeline does not take the judge's `final_verdict` on trust. `scripts/stage2/judge.ts` recomputes it: a reply passes only when groundedness, accuracy and merchant readiness are all PASS and the hallucination flag is false. A reply that could not be graded is recorded as a FAIL and counted as ungraded.",
+    `- **Harness.** promptfoo${meta.promptfooVersion ? ` ${meta.promptfooVersion}` : ""} runs the ${summary.total} cases defined by \`promptfooconfig.yaml\`; \`scripts/stage2/run.ts\` turns its results into this report.`,
+    "",
+    "## Limitations",
+    "",
+    "- One judge model, one pass, no human calibration. The verdicts are the judge's reading of the rubric; a different judge or a human reviewer would disagree on some borderline replies, above all on whether the page \"contains the answer\" for a question that is only partly answerable.",
+    "- The judge sees one product page. It cannot check a statement about the catalog as a whole beyond the retrieval notes it is given.",
+    "- The drafter's grounding check runs before the judge and replaces a draft with the fallback sentence, so those replies are graded as the fallback, not as what the model first wrote.",
+    "",
+    "## Reproduce",
+    "",
+    "```bash",
+    "npm install",
+    "npm run eval:stage2          # draft all 120 replies, judge them, write this report",
+    "npm run eval:stage2:report   # rebuild this report from the last promptfoo results",
+    "```",
+    "",
+  );
+
+  return lines.join("\n");
+}
+
+export type { Verdict };

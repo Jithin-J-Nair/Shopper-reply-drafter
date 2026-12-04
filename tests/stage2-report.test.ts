@@ -1,0 +1,350 @@
+import { describe, expect, it } from "vitest";
+import {
+  MEANINGFUL_HALLUCINATION_RATE,
+  PASS_BAR,
+  completeVerdicts,
+  extractVerdicts,
+  renderReport,
+  summarize,
+  type ReportMeta,
+} from "@/scripts/stage2/report";
+import { makeProduct } from "./helpers";
+import type { Stage2Case, Stage2Verdict } from "@/scripts/stage2/types";
+
+const FALLBACK = "I can't find that information in the product details provided.";
+
+function makeCase(index: number, overrides: Partial<Stage2Case> = {}): Stage2Case {
+  const questionId = `Q-${String(index).padStart(3, "0")}`;
+  return {
+    questionId,
+    productId: "DSP-001",
+    question: `question ${index}`,
+    category: "ingredient",
+    answerableFromPage: true,
+    expectedAnswerNote: null,
+    product: makeProduct({ productId: "DSP-001" }),
+    ...overrides,
+  };
+}
+
+function makeVerdict(index: number, overrides: Partial<Stage2Verdict> = {}): Stage2Verdict {
+  const questionId = `Q-${String(index).padStart(3, "0")}`;
+  return {
+    question_id: questionId,
+    product_id: "DSP-001",
+    question: `question ${index}`,
+    draft: "Yes, it contains beeswax, listed as Cera Alba (Beeswax).",
+    draft_status: "answered",
+    draft_source: "model",
+    preflight_topic: null,
+    grounding_reason: null,
+    flagged_terms: [],
+    product_mismatch: null,
+    groundedness: "PASS",
+    accuracy: "PASS",
+    merchant_ready: "PASS",
+    final_verdict: "PASS",
+    reason: "Supported by the ingredient list.",
+    hallucination: false,
+    failure_category: null,
+    drafter_model: "openai/gpt-4o-mini",
+    judge_final_verdict: "PASS",
+    verdict_overridden: false,
+    judge_model: "anthropic/claude-sonnet-4.5",
+    judge_latency_ms: 900,
+    graded: true,
+    ...overrides,
+  };
+}
+
+/** `passing` replies pass, the rest fail with the given category. */
+function build(passing: number, failing: number, failure: Partial<Stage2Verdict> = {}): Stage2Verdict[] {
+  const verdicts: Stage2Verdict[] = [];
+  for (let index = 1; index <= passing; index += 1) verdicts.push(makeVerdict(index));
+  for (let index = passing + 1; index <= passing + failing; index += 1) {
+    verdicts.push(
+      makeVerdict(index, {
+        draft: FALLBACK,
+        draft_status: "unanswerable",
+        draft_source: "model_fallback",
+        merchant_ready: "FAIL",
+        final_verdict: "FAIL",
+        judge_final_verdict: "FAIL",
+        failure_category: "missing_answer",
+        reason: "The page lists the ingredients, so it answers the question.",
+        ...failure,
+      }),
+    );
+  }
+  return verdicts;
+}
+
+function casesFor(verdicts: readonly Stage2Verdict[]): Stage2Case[] {
+  return verdicts.map((verdict, index) =>
+    makeCase(index + 1, { questionId: verdict.question_id }),
+  );
+}
+
+const META: ReportMeta = {
+  generatedAt: "2026-12-04",
+  drafterModel: "openai/gpt-4o-mini",
+  judgeModel: "anthropic/claude-sonnet-4.5",
+  mode: "live",
+  replayFile: null,
+  promptfooVersion: "0.127.0",
+};
+
+describe("summarize", () => {
+  it("counts passes, failures and the send-ready percentage", () => {
+    const verdicts = build(30, 90);
+    const summary = summarize(verdicts, casesFor(verdicts));
+    expect(summary.total).toBe(120);
+    expect(summary.passed).toBe(30);
+    expect(summary.failed).toBe(90);
+    expect(summary.sendReadyPct).toBe(25);
+    expect(summary.failureRatePct).toBe(75);
+    expect(summary.criteria.merchant_ready).toEqual({ pass: 30, fail: 90 });
+    expect(summary.criteria.groundedness).toEqual({ pass: 120, fail: 0 });
+  });
+
+  it("counts failures by category and by origin", () => {
+    const verdicts = [
+      ...build(0, 2),
+      ...build(0, 1, { failure_category: "poor_wording", draft_source: "model", draft: "The catalog lists it." }).map(
+        (verdict) => ({ ...verdict, question_id: "Q-900" }),
+      ),
+    ];
+    const summary = summarize(verdicts, casesFor(verdicts));
+    expect(summary.categories.map((category) => [category.category, category.count])).toEqual([
+      ["missing_answer", 2],
+      ["poor_wording", 1],
+    ]);
+    expect(summary.categories[0]?.bySource).toEqual([
+      { source: "model_fallback", label: "Model wrote the fallback sentence", count: 2 },
+    ]);
+    expect(summary.commonCauses).toHaveLength(2);
+  });
+
+  it("counts hallucinations separately from the failure category", () => {
+    const verdicts = build(10, 3, {
+      hallucination: true,
+      groundedness: "FAIL",
+      failure_category: "hallucinated_ingredient",
+    });
+    const summary = summarize(verdicts, casesFor(verdicts));
+    expect(summary.total).toBe(13);
+    expect(summary.hallucinations).toBe(3);
+    expect(summary.hallucinationPct).toBe(23.1);
+  });
+
+  it("sets the pass bar at 85% of the replies, rounded up", () => {
+    const verdicts = build(120, 0);
+    const summary = summarize(verdicts, casesFor(verdicts));
+    expect(summary.passBar).toBe(PASS_BAR);
+    expect(summary.passBarCount).toBe(102);
+    expect(summary.meaningfulHallucinationCount).toBe(3);
+    expect(summary.meaningfulHallucinationRate).toBe(MEANINGFUL_HALLUCINATION_RATE);
+  });
+
+  it("recommends DO NOT ADVANCE below the bar", () => {
+    const verdicts = build(101, 19);
+    const summary = summarize(verdicts, casesFor(verdicts));
+    expect(summary.meetsBar).toBe(false);
+    expect(summary.recommendation).toBe("DO NOT ADVANCE");
+    expect(summary.recommendationReasons.join(" ")).toMatch(/1 more replies would have to pass/);
+  });
+
+  it("recommends PASS TO PILOT at the bar with no hallucinations", () => {
+    const verdicts = build(102, 18);
+    const summary = summarize(verdicts, casesFor(verdicts));
+    expect(summary.meetsBar).toBe(true);
+    expect(summary.recommendation).toBe("PASS TO PILOT");
+  });
+
+  it("stops for hallucinations at a meaningful frequency even above the bar", () => {
+    const verdicts = [
+      ...build(117, 0),
+      ...build(0, 3, { hallucination: true, groundedness: "FAIL", failure_category: "hallucinated_ingredient" }).map(
+        (verdict, index) => ({ ...verdict, question_id: `Q-9${index}` }),
+      ),
+    ];
+    const summary = summarize(verdicts, casesFor(verdicts));
+    expect(summary.meetsBar).toBe(true);
+    expect(summary.hallucinationsMeaningful).toBe(true);
+    expect(summary.recommendation).toBe("DO NOT ADVANCE");
+    expect(summary.recommendationReasons[0]).toMatch(/hallucination/);
+  });
+
+  it("passes with isolated hallucinations but asks for a review", () => {
+    const verdicts = [
+      ...build(119, 0),
+      ...build(0, 1, { hallucination: true, groundedness: "FAIL", failure_category: "hallucinated_feature" }).map(
+        (verdict) => ({ ...verdict, question_id: "Q-900" }),
+      ),
+    ];
+    const summary = summarize(verdicts, casesFor(verdicts));
+    expect(summary.hallucinationsMeaningful).toBe(false);
+    expect(summary.recommendation).toBe("PASS TO PILOT");
+    expect(summary.recommendationReasons.join(" ")).toMatch(/Review and fix them before the pilot/);
+  });
+
+  it("does not advance when a reply could not be graded", () => {
+    const verdicts = build(119, 0);
+    verdicts.push(
+      makeVerdict(120, {
+        final_verdict: "FAIL",
+        judge_final_verdict: "FAIL",
+        groundedness: "FAIL",
+        accuracy: "FAIL",
+        merchant_ready: "FAIL",
+        failure_category: "judge_error",
+        graded: false,
+        reason: "Not graded: the judge call failed.",
+      }),
+    );
+    const summary = summarize(verdicts, casesFor(verdicts));
+    expect(summary.ungraded).toBe(1);
+    expect(summary.judgeErrors).toBe(1);
+    expect(summary.recommendation).toBe("DO NOT ADVANCE");
+    expect(summary.recommendationReasons[0]).toMatch(/could not be graded/);
+  });
+
+  it("cross-checks the verdicts against the inbox label", () => {
+    const verdicts = build(1, 1);
+    const cases = [
+      makeCase(1, { questionId: "Q-001", answerableFromPage: true }),
+      makeCase(2, { questionId: "Q-002", answerableFromPage: false }),
+    ];
+    const summary = summarize(verdicts, cases);
+    expect(summary.labelCrossCheck.answerable).toMatchObject({ total: 1, passed: 1, failed: 0 });
+    expect(summary.labelCrossCheck.unanswerable).toMatchObject({ total: 1, passed: 0, failed: 1 });
+  });
+});
+
+describe("renderReport", () => {
+  it("contains the executive summary, the failure analysis and the recommendation", () => {
+    const verdicts = build(40, 80);
+    const summary = summarize(verdicts, casesFor(verdicts));
+    const report = renderReport(summary, verdicts, META);
+
+    expect(report).toContain("# Executive Summary");
+    expect(report).toContain("| Total Replies Evaluated | 120 |");
+    expect(report).toContain("| Total Passed | 40 |");
+    expect(report).toContain("| Total Failed | 80 |");
+    expect(report).toContain("| Send Ready % | 33.3% |");
+    expect(report).toContain("| Hallucination Count | 0 |");
+    expect(report).toContain("**Recommendation: DO NOT ADVANCE**");
+    expect(report).toContain("## Pass Bar");
+    expect(report).toContain("## Pass/Fail Summary");
+    expect(report).toContain("## Failure Analysis");
+    expect(report).toContain("### Common failure causes");
+    expect(report).toContain("## Hallucinations");
+    expect(report).toContain("## Evidence for the Decision");
+    expect(report).toContain("## Method");
+    expect(report).toContain("## Limitations");
+    expect(report).toContain("Missing answer when the page has it");
+  });
+
+  it("lists every hallucination", () => {
+    const verdicts = build(10, 2, {
+      hallucination: true,
+      groundedness: "FAIL",
+      failure_category: "hallucinated_ingredient",
+      reason: "The draft names an ingredient the page does not list.",
+    });
+    const report = renderReport(summarize(verdicts, casesFor(verdicts)), verdicts, META);
+    expect(report).toContain("Hallucination count: **2**");
+    expect(report).toContain("Q-011 (DSP-001), hallucinated_ingredient");
+  });
+
+  it("escapes table cells", () => {
+    const verdicts = build(0, 1, { reason: "Uses | and\nnewlines." });
+    const report = renderReport(summarize(verdicts, casesFor(verdicts)), verdicts, META);
+    expect(report).toContain("Uses \\| and newlines.");
+  });
+});
+
+describe("extractVerdicts", () => {
+  it("reads a verdict from the top-level grading result", () => {
+    const verdict = makeVerdict(1);
+    const { verdicts, promptfoo } = extractVerdicts({
+      results: {
+        results: [
+          {
+            success: true,
+            testCase: { vars: { question_id: "Q-001" } },
+            response: { output: verdict.draft },
+            gradingResult: { pass: true, metadata: verdict },
+          },
+        ],
+      },
+    });
+    expect(verdicts).toEqual([verdict]);
+    expect(promptfoo).toEqual({ rows: 1, successes: 1, failures: 0, errors: 0 });
+  });
+
+  it("reads a verdict from the component result when promptfoo does not copy it up", () => {
+    const verdict = makeVerdict(2);
+    const { verdicts } = extractVerdicts({
+      results: {
+        results: [
+          {
+            success: false,
+            testCase: { vars: { question_id: "Q-002" } },
+            response: { output: verdict.draft },
+            gradingResult: { pass: false, componentResults: [{ pass: false, metadata: verdict }] },
+          },
+        ],
+      },
+    });
+    expect(verdicts).toEqual([verdict]);
+  });
+
+  it("turns a provider error into an ungraded drafter failure", () => {
+    const { verdicts, promptfoo } = extractVerdicts({
+      results: {
+        results: [
+          {
+            success: false,
+            error: "The model provider rejected the request",
+            testCase: {
+              vars: { question_id: "Q-003", product_id: "DSP-002", question_text: "is it in stock?" },
+            },
+            response: { error: "The model provider rejected the request" },
+            gradingResult: null,
+          },
+        ],
+      },
+    });
+    expect(verdicts).toHaveLength(1);
+    expect(verdicts[0]).toMatchObject({
+      question_id: "Q-003",
+      product_id: "DSP-002",
+      final_verdict: "FAIL",
+      failure_category: "drafter_error",
+      graded: false,
+    });
+    expect(promptfoo.errors).toBe(1);
+  });
+
+  it("returns nothing for an empty or malformed file", () => {
+    expect(extractVerdicts(null).verdicts).toEqual([]);
+    expect(extractVerdicts({}).verdicts).toEqual([]);
+    expect(extractVerdicts({ results: { results: "nope" } }).verdicts).toEqual([]);
+  });
+});
+
+describe("completeVerdicts", () => {
+  it("adds an ungraded row for a question promptfoo did not return", () => {
+    const verdict = makeVerdict(1);
+    const completed = completeVerdicts([verdict], [makeCase(1), makeCase(2)]);
+    expect(completed).toHaveLength(2);
+    expect(completed[0]).toBe(verdict);
+    expect(completed[1]).toMatchObject({
+      question_id: "Q-002",
+      final_verdict: "FAIL",
+      failure_category: "drafter_error",
+      graded: false,
+    });
+  });
+});
