@@ -40,12 +40,12 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (189 tests, no network) |
+| `npm test` | Vitest suite (205 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
-| `npm run eval:stage2` | Stage 2: drafts all 120 replies, has a judge model grade each one and writes `draft-grading-report.md` |
-| `npm run eval:stage2:report` | Rebuilds the report from the last promptfoo results |
+| `npm run eval:stage2` | Stage 2: runs promptfoo over the 120 inbox questions, has a judge model grade every reply and writes `draft-grading-report.md` |
+| `npm run eval:stage2:report` | Rebuilds the report from the last promptfoo results, or from `evals/stage2/verdicts.jsonl` with `-- --from-verdicts` |
 
 ## Environment variables
 
@@ -341,10 +341,77 @@ a FAIL and counted as ungraded.
 Environment: `JUDGE_MODEL_API_KEY` (falls back to `OPENROUTER_API_KEY`) and
 `JUDGE_MODEL` (default: the first available candidate listed in
 `scripts/stage2/judge.ts`). To grade a frozen run instead of drafting again:
-`STAGE2_DRAFTS_FILE=evals/results/<run>.jsonl npm run eval:stage2`.
+`STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-04.jsonl npm run eval:stage2`.
 
-The `Stage 2 grading` workflow runs the same command on a GitHub runner and
-uploads the report as an artifact.
+The `Stage 2 grading` workflow runs the same command on a GitHub runner, uploads
+the report as an artifact and publishes the verdicts on a check run of the
+commit. Its inputs are the judge model, the number of replies per judge call and
+the file of replies to replay.
+
+### Result
+
+The 120 replies of the live Stage 1 run were graded on 2026-12-04. Every reply
+was graded; none was left ungraded.
+
+| Measure | Value |
+| --- | --- |
+| Total replies evaluated | 120 |
+| Total passed | 61 |
+| Total failed | 59 |
+| Send-ready | 50.8% (the bar is 85%, 102 replies) |
+| Hallucinations | 0 |
+
+**Recommendation: DO NOT ADVANCE.** 56 of the 59 failures are one thing: the
+drafter sent the fallback sentence although the page contains the answer, for
+example when the shopper asks whether an ingredient is in the product and the
+ingredient list is given. The other three are replies that mention "the
+catalog". Nothing was invented: no ingredient, certification, allergen
+statement, shipping detail or feature was hallucinated.
+
+| Reply came from | Replies | Passed | Failed |
+| --- | --- | --- | --- |
+| Model reply that passed the grounding check | 12 | 9 | 3 |
+| Model wrote the fallback sentence | 68 | 19 | 49 |
+| Pre-flight guard refusal | 35 | 33 | 2 |
+| Draft replaced by the grounding check | 5 | 0 | 5 |
+
+The full breakdown, with examples and the judge's reason for every reply, is in
+`draft-grading-report.md`; the raw verdicts are in `evals/stage2/verdicts.jsonl`.
+
+### How this run was judged
+
+The judge was `nvidia/nemotron-3-ultra-550b-a55b:free`, a different model family
+from the drafter, at temperature 0. It graded six replies per call, 20 calls for
+the 120 replies, with its reasoning capped at 1,200 tokens per call:
+
+```bash
+STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-04.jsonl \
+JUDGE_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free \
+STAGE2_JUDGE_BATCH_SIZE=6 STAGE2_JUDGE_REASONING_TOKENS=1200 \
+npm run eval:stage2
+```
+
+That was not the first choice. The run started with
+`anthropic/claude-sonnet-4.5`, one call per reply. The first seven replies were
+graded; from the eighth on OpenRouter refused the judge with HTTP 402, first
+"given your current in-flight requests", then "This request's maximum cost
+exceeds your available credits". The OpenRouter account behind the key has no
+credits left (usage $0.13, credits $0), and a free model allows 50 requests a
+day, so the replies were graded in batches instead. The report says so in its
+Method and Limitations sections.
+
+With credits on the account the same pipeline grades one reply per call with a
+paid judge, which is the configuration the defaults in `scripts/stage2/judge.ts`
+describe:
+
+```bash
+JUDGE_MODEL=anthropic/claude-sonnet-4.5 npm run eval:stage2
+```
+
+One thing to know about this run: four replies say "any name the catalog uses
+for it". The judge failed three of them for wording and passed Q-080, so the
+send-ready count may be one reply too high. The report lists this under Wording
+Cross-Check.
 
 ## API
 
@@ -395,6 +462,9 @@ scripts/
                           report builder, promptfoo glue
 promptfooconfig.yaml      Stage 2 evaluation (120 inbox questions)
 draft-grading-report.md   Stage 2 report, written by `npm run eval:stage2`
+evals/stage2/
+  verdicts.jsonl          one judge verdict per question
+  replay/                 the live Stage 1 replies the report grades
 tests/                    Vitest suite
 ```
 
@@ -403,7 +473,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 189 tests against the real catalog file and a stub model. They
+`npm test` runs 205 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service, the
 API route, and the Stage 2 pipeline (judge output parsing, the critical failure

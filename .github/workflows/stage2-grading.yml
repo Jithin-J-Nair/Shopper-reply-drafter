@@ -53,12 +53,6 @@ on:
         required: false
         type: string
         default: evals/stage2/replay/stage1-live-2026-12-04.jsonl
-  push:
-    branches:
-      - arena/b94bdfe7-shopper-reply-drafter
-    paths:
-      - ".github/workflows/stage2-grading.yml"
-
 permissions:
   contents: read
   checks: write

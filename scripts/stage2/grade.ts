@@ -177,6 +177,12 @@ function toGradingResult(verdict: Stage2Verdict): PromptfooGradingResult {
   };
 }
 
+/** The cap on the judge's reasoning tokens per call, or 0 when none was set. */
+export function readJudgeReasoningTokens(env: Record<string, string | undefined> = process.env): number {
+  const value = Number(env.STAGE2_JUDGE_REASONING_TOKENS?.trim() || "0");
+  return Number.isInteger(value) && value > 0 ? value : 0;
+}
+
 async function judgeInputFor(testCase: Stage2Case, draft: string): Promise<JudgeInput> {
   const [productData, catalog] = await Promise.all([buildProductData(testCase), loadCatalog()]);
   return {

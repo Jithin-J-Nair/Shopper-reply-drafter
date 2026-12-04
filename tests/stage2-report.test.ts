@@ -4,6 +4,7 @@ import {
   PASS_BAR,
   completeVerdicts,
   extractVerdicts,
+  findInternalWording,
   renderReport,
   summarize,
   type ReportMeta,
@@ -346,5 +347,45 @@ describe("completeVerdicts", () => {
       failure_category: "drafter_error",
       graded: false,
     });
+  });
+});
+
+describe("findInternalWording", () => {
+  it("finds the replies that mention an internal system, whatever the judge said", () => {
+    const findings = findInternalWording([
+      makeVerdict(1, { draft: "Coconut is not listed under any name the catalog uses." }),
+      makeVerdict(2, {
+        draft: "Linalool is not listed under any name the catalog uses.",
+        merchant_ready: "FAIL",
+        final_verdict: "FAIL",
+        judge_final_verdict: "FAIL",
+        failure_category: "poor_wording",
+      }),
+      makeVerdict(3, { draft: FALLBACK }),
+      makeVerdict(4, { draft: "Yes, it contains beeswax." }),
+      makeVerdict(5, { draft: null }),
+    ]);
+    expect(findings.map((finding) => [finding.question_id, finding.term, finding.verdict])).toEqual([
+      ["Q-001", "catalog", "PASS"],
+      ["Q-002", "catalog", "FAIL"],
+    ]);
+  });
+
+  it("is reported with the replies the judge passed", () => {
+    const verdicts = [
+      makeVerdict(1, { draft: "Coconut is not listed under any name the catalog uses." }),
+      makeVerdict(2, { draft: "Yes, it contains beeswax." }),
+    ];
+    const report = renderReport(summarize(verdicts, [makeCase(1), makeCase(2)]), verdicts, {
+      generatedAt: "2026-12-04",
+      drafterModel: "openai/gpt-4o-mini",
+      judgeModel: "judge/model",
+      mode: "live",
+      replayFile: null,
+      promptfooVersion: "0.127.0",
+    });
+    expect(report).toContain("## Wording Cross-Check");
+    expect(report).toContain("the judge failed 0 and passed 1");
+    expect(report).toContain("may be 1 reply too high");
   });
 });

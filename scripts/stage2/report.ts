@@ -463,9 +463,48 @@ export interface ReportMeta {
   promptfooVersion: string | null;
   /** Replies per judge call; 1 means one call per reply. */
   judgeBatchSize?: number;
+  /** Cap on the judge's reasoning tokens per call, when one was set. */
+  judgeReasoningTokens?: number;
 }
 
 const MAX_EXAMPLES_PER_CATEGORY = 3;
+
+/** Words the rubric lists as not shopper-facing, apart from the approved sentence. */
+const INTERNAL_TERMS = [
+  "catalog",
+  "product data",
+  "page data",
+  "retrieval notes",
+  "knowledge base",
+] as const;
+
+export interface WordingFinding {
+  question_id: string;
+  term: string;
+  verdict: Verdict;
+  category: FailureCategory | null;
+}
+
+/**
+ * Replies that contain one of those words. The rubric fails them for wording,
+ * so a reply the judge passed is a place where the judge did not apply its
+ * own rule.
+ */
+export function findInternalWording(verdicts: readonly Stage2Verdict[]): WordingFinding[] {
+  const findings: WordingFinding[] = [];
+  for (const verdict of verdicts) {
+    const draft = verdict.draft?.toLowerCase() ?? "";
+    const term = INTERNAL_TERMS.find((candidate) => draft.includes(candidate));
+    if (!term) continue;
+    findings.push({
+      question_id: verdict.question_id,
+      term,
+      verdict: verdict.final_verdict,
+      category: verdict.failure_category,
+    });
+  }
+  return findings;
+}
 
 export function renderReport(
   summary: Summary,
@@ -643,6 +682,35 @@ export function renderReport(
     "",
     `${summary.productMismatches} of the ${summary.total} questions use wording that names a different product type than the product in their \`product_id\` column.`,
     "",
+  );
+
+  const wording = findInternalWording(verdicts);
+  if (wording.length > 0) {
+    const missed = wording.filter((finding) => finding.verdict === "PASS");
+    push(
+      "## Wording Cross-Check",
+      "",
+      `The rubric fails a reply that mentions an internal system, apart from the approved sentence. ${wording.length} ${wording.length === 1 ? "reply contains" : "replies contain"} one of those words; the judge failed ${wording.length - missed.length} and passed ${missed.length}.`,
+      "",
+      table(
+        ["Question", "Word", "Judge verdict"],
+        wording.map((finding) => [
+          finding.question_id,
+          finding.term,
+          finding.verdict === "PASS" ? "PASS" : `FAIL (${finding.category ?? "other"})`,
+        ]),
+      ),
+      "",
+      ...(missed.length > 0
+        ? [
+            `A reviewer may well edit ${missed.map((finding) => finding.question_id).join(", ")} as well, so the send-ready count may be ${missed.length} ${missed.length === 1 ? "reply" : "replies"} too high.`,
+            "",
+          ]
+        : []),
+    );
+  }
+
+  push(
     "## Method",
     "",
     `- **What was graded.** The reply the Stage 1 drafter produced for each of the ${summary.total} questions in \`data/inbox/shopper-questions.csv\`, for the product in the question's \`product_id\` column. ${
@@ -655,6 +723,10 @@ export function renderReport(
       meta.judgeBatchSize && meta.judgeBatchSize > 1
         ? `${meta.judgeBatchSize} replies per call, each reply judged against its own product data`
         : "one call per reply"
+    }${
+      meta.judgeReasoningTokens
+        ? `, with the model's reasoning capped at ${meta.judgeReasoningTokens} tokens per call`
+        : ""
     }. The prompt is \`scripts/stage2/rubric.ts\`.`,
     "- **Critical failure rule.** The pipeline does not take the judge's `final_verdict` on trust. `scripts/stage2/judge.ts` recomputes it: a reply passes only when groundedness, accuracy and merchant readiness are all PASS and the hallucination flag is false. A reply that could not be graded is recorded as a FAIL and counted as ungraded.",
     `- **Harness.** promptfoo${meta.promptfooVersion ? ` ${meta.promptfooVersion}` : ""} runs the ${summary.total} cases defined by \`promptfooconfig.yaml\`; \`scripts/stage2/run.ts\` turns its results into this report.`,
@@ -662,6 +734,11 @@ export function renderReport(
     "## Limitations",
     "",
     "- One judge model, one pass, no human calibration. The verdicts are the judge's reading of the rubric; a different judge or a human reviewer would disagree on some borderline replies, above all on whether the page \"contains the answer\" for a question that is only partly answerable.",
+    ...(meta.judgeBatchSize && meta.judgeBatchSize > 1
+      ? [
+          `- Several replies were judged in one call, because a free judge model allows only 50 requests a day. The judge is told to grade every reply against its own product data and not to compare replies, and a reply the batch answer leaves out is judged on its own. A judge that grades one reply per call may still differ on borderline replies.`,
+        ]
+      : []),
     "- The judge sees one product page. It cannot check a statement about the catalog as a whole beyond the retrieval notes it is given.",
     "- The drafter's grounding check runs before the judge and replaces a draft with the fallback sentence, so those replies are graded as the fallback, not as what the model first wrote.",
     "",
@@ -669,6 +746,16 @@ export function renderReport(
     "",
     "```bash",
     "npm install",
+    ...(meta.mode === "replay" ? [`STAGE2_DRAFTS_FILE=${meta.replayFile} \\`] : []),
+    ...(meta.judgeBatchSize && meta.judgeBatchSize > 1
+      ? [
+          `JUDGE_MODEL=${meta.judgeModel} \\`,
+          `STAGE2_JUDGE_BATCH_SIZE=${meta.judgeBatchSize} \\`,
+          ...(meta.judgeReasoningTokens
+            ? [`STAGE2_JUDGE_REASONING_TOKENS=${meta.judgeReasoningTokens} \\`]
+            : []),
+        ]
+      : []),
     "npm run eval:stage2          # draft all 120 replies, judge them, write this report",
     "npm run eval:stage2:report   # rebuild this report from the last promptfoo results",
     "```",
