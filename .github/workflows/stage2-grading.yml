@@ -1,14 +1,58 @@
 name: Stage 2 grading
 
-# Runs `npm run eval:stage2` on a GitHub runner: the drafter answers all 120
-# inbox questions and a judge model grades every reply. The job fails when the
+# Runs `npm run eval:stage2` on a GitHub runner: promptfoo runs the 120 inbox
+# questions and a judge model grades every reply. The job fails when the
 # report recommends DO NOT ADVANCE.
+#
+# The defaults are the configuration of the committed report: the Stage 1
+# replies are replayed and a free judge model grades six replies per call. Set
+# `drafts_file` to an empty string to draft the replies again, and
+# `judge_model` and `batch_size` to a paid model and 1 for one call per reply.
 #
 # The verdicts are also published, gzipped and base64-encoded, on check runs of
 # the commit, so a machine that cannot download workflow artifacts can still
 # read the result back through the API.
 on:
   workflow_dispatch:
+    inputs:
+      judge_model:
+        description: Judge model id
+        required: false
+        type: string
+        default: nvidia/nemotron-3-ultra-550b-a55b:free
+      batch_size:
+        description: Replies per judge call
+        required: false
+        type: string
+        default: "6"
+      reasoning_tokens:
+        description: Cap on the judge's reasoning tokens (0 leaves it uncapped)
+        required: false
+        type: string
+        default: "1200"
+      drafts_file:
+        description: JSONL file of replies to replay; empty drafts them again
+        required: false
+        type: string
+        default: evals/stage2/replay/stage1-live-2026-12-04.jsonl
+  workflow_call:
+    inputs:
+      judge_model:
+        required: false
+        type: string
+        default: nvidia/nemotron-3-ultra-550b-a55b:free
+      batch_size:
+        required: false
+        type: string
+        default: "6"
+      reasoning_tokens:
+        required: false
+        type: string
+        default: "1200"
+      drafts_file:
+        required: false
+        type: string
+        default: evals/stage2/replay/stage1-live-2026-12-04.jsonl
   push:
     branches:
       - arena/b94bdfe7-shopper-reply-drafter
@@ -22,7 +66,12 @@ permissions:
 jobs:
   grade:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      JUDGE_MODEL: ${{ inputs.judge_model || 'nvidia/nemotron-3-ultra-550b-a55b:free' }}
+      STAGE2_JUDGE_BATCH_SIZE: ${{ inputs.batch_size || '6' }}
+      STAGE2_JUDGE_REASONING_TOKENS: ${{ inputs.reasoning_tokens || '1200' }}
+      STAGE2_DRAFTS_FILE: ${{ inputs.drafts_file || 'evals/stage2/replay/stage1-live-2026-12-04.jsonl' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,6 +98,7 @@ jobs:
           if [ -z "$JUDGE_MODEL_API_KEY" ]; then
             echo "The judge will use OPENROUTER_API_KEY."
           fi
+          echo "judge model: $JUDGE_MODEL, replies per judge call: $STAGE2_JUDGE_BATCH_SIZE, drafts: ${STAGE2_DRAFTS_FILE:-drafted live}"
 
       - name: Grade every reply
         id: grade
@@ -56,7 +106,8 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
-          JUDGE_MODEL: ${{ vars.JUDGE_MODEL }}
+          STAGE2_JUDGE_MAX_OUTPUT_TOKENS: "3000"
+          STAGE2_JUDGE_MIN_INTERVAL_MS: "4000"
         run: |
           set +e
           mkdir -p evals/stage2

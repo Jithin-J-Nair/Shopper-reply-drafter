@@ -1,7 +1,7 @@
 name: Stage 2 probe
 
-# Temporary: one batched judge call on a mixed batch, to check the wording rule
-# and the treatment of the fallback sentence before the full run.
+# Temporary: starts the full grading run on a push, because a workflow that
+# exists only on a branch cannot be started with `gh workflow run`.
 on:
   push:
     branches:
@@ -14,40 +14,11 @@ permissions:
   checks: write
 
 jobs:
-  probe:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - run: npm ci
-
-      - name: One mixed batch
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          JUDGE_MODEL: nvidia/nemotron-3-ultra-550b-a55b:free
-          STAGE2_DRAFTS_FILE: evals/stage2/replay/stage1-live-2026-12-04.jsonl
-        run: |
-          set +e
-          fail() { echo "::error title=Stage 2 probe::$1"; exit 1; }
-          : > /tmp/summary.txt
-          DIAG_LABEL="F: mixed batch, reasoning capped at 1200" DIAG_IDS="Q-029,Q-031,Q-032,Q-008,Q-043,Q-004" \
-            DIAG_MAX_TOKENS=3000 DIAG_REASONING_TOKENS=1200 \
-            npx tsx scripts/stage2/diagnose-batch.ts 2>&1 | head -c 6000 >> /tmp/summary.txt
-          cat /tmp/summary.txt
-
-          jq -n --rawfile summary /tmp/summary.txt \
-            '{name: "Stage 2 probe", head_sha: env.SHA, status: "completed", conclusion: "neutral", output: {title: "Stage 2 probe", summary: $summary, text: ""}}' \
-            > /tmp/payload.json
-          CREATED=$(gh api --method POST "repos/$REPO/check-runs" --input /tmp/payload.json --jq '.id' 2>&1) \
-            || fail "check run create failed: $CREATED"
-          echo "created check run: $CREATED"
+  grade:
+    uses: ./.github/workflows/stage2-grading.yml
+    secrets: inherit
+    with:
+      judge_model: nvidia/nemotron-3-ultra-550b-a55b:free
+      batch_size: "6"
+      reasoning_tokens: "1200"
+      drafts_file: evals/stage2/replay/stage1-live-2026-12-04.jsonl
