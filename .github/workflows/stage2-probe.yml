@@ -1,8 +1,7 @@
 name: Stage 2 probe
 
-# Temporary: lists the models the key can call for free and reports the rate
-# limits that apply to them, because the account has no credits left for the
-# paid judge model.
+# Temporary: reports the key's free-model daily counter and whether the free
+# router is counted against it.
 on:
   push:
     branches:
@@ -21,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free models and their limits
+      - name: Free-model counter
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,35 +33,35 @@ jobs:
           : > /tmp/summary.txt
           log() { echo "$*" >> /tmp/summary.txt; echo "$*"; }
 
-          curl -s --max-time 60 https://openrouter.ai/api/v1/models > /tmp/models.json
-          log "free models: $(jq -r '[.data[] | select(.pricing.prompt == "0" and .pricing.completion == "0") | .id] | join(", ")' /tmp/models.json | head -c 2500)"
-          log "details: $(jq -c '[.data[] | select(.pricing.prompt == "0" and .pricing.completion == "0") | {id, name, context_length, description: (.description // "" | .[0:140])}]' /tmp/models.json | head -c 6000)"
-
+          key_state() {
+            curl -s --max-time 30 https://openrouter.ai/api/v1/key -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+              | jq -c '.data' 2>/dev/null
+          }
           call() {
-            local model="$1"
+            local model="$1" label="$2"
             local body
             body=$(jq -n --arg model "$model" '{
-              model: $model, max_tokens: 120, temperature: 0,
+              model: $model, max_tokens: 60, temperature: 0,
               messages: [{role: "user", content: "Return only this JSON object: {\"groundedness\":\"PASS\",\"accuracy\":\"PASS\",\"merchant_ready\":\"FAIL\",\"final_verdict\":\"FAIL\",\"reason\":\"short\"}"}]
             }')
-            local headers status text
+            local headers text status
             headers=$(mktemp)
             text=$(curl -s --max-time 90 -D "$headers" -w '\n%{http_code}' https://openrouter.ai/api/v1/chat/completions \
               -H "Authorization: Bearer $OPENROUTER_API_KEY" -H 'Content-Type: application/json' -d "$body")
             status="${text##*$'\n'}"
             text="${text%$'\n'*}"
-            log "$(date -u +%H:%M:%S) $model status=$status $(echo "$text" | jq -c 'if .error then {error: .error.message} else {content: .choices[0].message.content, usage: .usage.total_tokens} end' 2>/dev/null | head -c 330)"
+            log "$(date -u +%H:%M:%S) $label model=$model status=$status $(echo "$text" | jq -c 'if .error then {error: .error.message} else {model, provider, content: .choices[0].message.content} end' 2>/dev/null | head -c 300)"
             log "  headers: $(grep -i '^x-ratelimit\|^retry-after' "$headers" | tr -d '\r' | tr '\n' ' ' | head -c 400)"
-            log "  provider: $(echo "$text" | jq -r '.provider // "-"' 2>/dev/null)"
           }
 
-          for model in nvidia/nemotron-3-ultra-550b-a55b:free google/gemma-4-31b-it:free google/gemma-4-26b-a4b-it:free nvidia/nemotron-3.5-super-vl:free baidu/ernie-5.5-flash-preview:free recursive/flint-v1.1:free openrouter/free; do
-            if jq -e --arg m "$model" '.data[] | select(.id == $m)' /tmp/models.json > /dev/null; then
-              call "$model"
-            else
-              log "$model: not in the model list"
-            fi
-          done
+          log "key: $(key_state)"
+          call openrouter/free "R1"
+          log "key: $(key_state)"
+          call nvidia/nemotron-3-ultra-550b-a55b:free "N1"
+          log "key: $(key_state)"
+          call openrouter/free "R2"
+          call openrouter/free "R3"
+          log "key: $(key_state)"
 
           jq -n --rawfile summary /tmp/summary.txt \
             '{name: "Stage 2 probe", head_sha: env.SHA, status: "completed", conclusion: "neutral", output: {title: "Stage 2 probe", summary: $summary, text: ""}}' \
