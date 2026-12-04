@@ -1,0 +1,47 @@
+name: Stage 2 probe
+
+# Temporary: checks that promptfoo installs on the runner and that the job can
+# publish a result on its own check run, where the sandbox can read it back.
+on:
+  push:
+    branches:
+      - arena/b94bdfe7-shopper-reply-drafter
+    paths:
+      - ".github/workflows/stage2-probe.yml"
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Probe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          echo "node $(node --version)"
+          echo "promptfoo $(npx promptfoo --version)"
+          printf 'probe ok\nnode %s\npromptfoo %s\n' "$(node --version)" "$(npx promptfoo --version)" > /tmp/summary.txt
+          head -c 200000 /dev/urandom | gzip -9 | base64 -w0 > /tmp/text.txt
+          jq -n --rawfile summary /tmp/summary.txt --rawfile text /tmp/text.txt \
+            '{output: {title: "Stage 2 probe", summary: $summary, text: $text}}' > /tmp/payload.json
+          CHECK_RUN=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[0].check_run_url')
+          echo "check run: $CHECK_RUN"
+          gh api --method PATCH "$CHECK_RUN" --input /tmp/payload.json --jq '.output.title'
+          echo "patched"
