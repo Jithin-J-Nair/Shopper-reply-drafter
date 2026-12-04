@@ -264,9 +264,12 @@ the supporting fields and the source label, which is what later scoring needs:
 
 Options: `--limit <n>`, `--ids Q-001,Q-002`, `--concurrency <n>`, `--out <path>`.
 
-No live model run has been performed in this environment because no OpenRouter
-key is available here. The model path is exercised in tests with a stub
-generator.
+No live model run has been performed. The development sandbox cannot reach
+`openrouter.ai`: the connection is reset during the TLS handshake, so every live
+request returns HTTP 502 with `upstream_error`. The model path is exercised in
+tests with a stub generator, so what a real model writes back is still unknown.
+Run `npm run eval` from a machine that can reach OpenRouter to produce the live
+numbers.
 
 ## API
 
