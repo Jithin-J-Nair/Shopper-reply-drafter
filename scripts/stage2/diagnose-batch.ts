@@ -23,8 +23,15 @@ interface ChatResponse {
 
 async function main(): Promise<void> {
   process.env.STAGE2_DRAFTS_FILE ??= "evals/stage2/replay/stage1-live-2026-12-04.jsonl";
-  const size = Number(process.env.DIAG_BATCH_SIZE ?? "6");
-  const cases = (await loadStage2Cases()).slice(0, size);
+  const all = await loadStage2Cases();
+  const ids = process.env.DIAG_IDS?.split(",").map((id) => id.trim()).filter(Boolean);
+  const cases = ids?.length
+    ? ids.map((id) => {
+        const found = all.find((item) => item.questionId === id);
+        if (!found) throw new Error(`Unknown question id ${id}.`);
+        return found;
+      })
+    : all.slice(0, Number(process.env.DIAG_BATCH_SIZE ?? "6"));
   const catalog = await loadCatalog();
   const aliasIndex = buildAliasIndex(catalog);
   const inputs: JudgeInput[] = [];
@@ -52,6 +59,7 @@ async function main(): Promise<void> {
     ],
   };
   if (reasoningTokens > 0) body.reasoning = { max_tokens: reasoningTokens };
+  if (process.env.DIAG_REASONING_EFFORT) body.reasoning = { effort: process.env.DIAG_REASONING_EFFORT };
   if (process.env.DIAG_RESPONSE_FORMAT) body.response_format = { type: process.env.DIAG_RESPONSE_FORMAT };
 
   const startedAt = Date.now();
@@ -72,9 +80,23 @@ async function main(): Promise<void> {
   console.log(`finish_reason: ${choice?.finish_reason ?? "-"}`);
   console.log(`usage: ${JSON.stringify(json.usage)}`);
   if (json.error) console.log(`error: ${JSON.stringify(json.error).slice(0, 600)}`);
-  console.log(`content (${choice?.message?.content?.length ?? 0} chars): ${JSON.stringify(choice?.message?.content ?? null).slice(0, 1800)}`);
+  const content = choice?.message?.content ?? null;
+  console.log(`content (${content?.length ?? 0} chars): ${JSON.stringify(content).slice(0, 1800)}`);
+  if (content) {
+    try {
+      const parsed = JSON.parse(content.slice(content.indexOf("["), content.lastIndexOf("]") + 1)) as Record<string, unknown>[];
+      for (const [index, item] of cases.entries()) {
+        const verdict = parsed.find((entry) => entry.item === index + 1) ?? parsed[index];
+        console.log(
+          `  ${item.questionId} ${verdict?.final_verdict ?? "?"} [${verdict?.failure_category ?? "-"}] G=${verdict?.groundedness} A=${verdict?.accuracy} M=${verdict?.merchant_ready} :: ${String(verdict?.reason ?? "").slice(0, 150)}`,
+        );
+      }
+    } catch (error) {
+      console.log(`  (content is not a JSON array: ${error instanceof Error ? error.message : String(error)})`);
+    }
+  }
   const reasoning = choice?.message?.reasoning ?? choice?.message?.reasoning_content ?? null;
-  console.log(`reasoning (${reasoning?.length ?? 0} chars): ${JSON.stringify(reasoning).slice(0, 900)}`);
+  console.log(`reasoning (${reasoning?.length ?? 0} chars): ${JSON.stringify(reasoning).slice(0, 500)}`);
 }
 
 main().catch((error: unknown) => {

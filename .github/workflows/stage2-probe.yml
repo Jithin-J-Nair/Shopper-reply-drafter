@@ -41,14 +41,12 @@ jobs:
           fail() { echo "::error title=Stage 2 probe::$1"; exit 1; }
           : > /tmp/summary.txt
 
-          DIAG_LABEL="A: defaults" DIAG_BATCH_SIZE=6 DIAG_MAX_TOKENS=2400 \
-            npx tsx scripts/stage2/diagnose-batch.ts 2>&1 | head -c 6000 >> /tmp/summary.txt
+          IDS="Q-029,Q-031,Q-032,Q-008,Q-043,Q-004"
+          DIAG_LABEL="D: reasoning capped at 1200" DIAG_IDS="$IDS" DIAG_MAX_TOKENS=3000 DIAG_REASONING_TOKENS=1200 \
+            npx tsx scripts/stage2/diagnose-batch.ts 2>&1 | head -c 5000 >> /tmp/summary.txt
           echo >> /tmp/summary.txt
-          DIAG_LABEL="B: reasoning capped at 500" DIAG_BATCH_SIZE=6 DIAG_MAX_TOKENS=2400 DIAG_REASONING_TOKENS=500 \
-            npx tsx scripts/stage2/diagnose-batch.ts 2>&1 | head -c 6000 >> /tmp/summary.txt
-          echo >> /tmp/summary.txt
-          DIAG_LABEL="C: single reply, defaults" DIAG_BATCH_SIZE=1 DIAG_MAX_TOKENS=800 \
-            npx tsx scripts/stage2/diagnose-batch.ts 2>&1 | head -c 6000 >> /tmp/summary.txt
+          DIAG_LABEL="E: reasoning effort low" DIAG_IDS="$IDS" DIAG_MAX_TOKENS=3000 DIAG_REASONING_EFFORT=low \
+            npx tsx scripts/stage2/diagnose-batch.ts 2>&1 | head -c 5000 >> /tmp/summary.txt
           cat /tmp/summary.txt
 
           jq -n --rawfile summary /tmp/summary.txt \
