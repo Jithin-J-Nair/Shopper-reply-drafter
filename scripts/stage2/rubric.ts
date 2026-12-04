@@ -19,7 +19,7 @@ You are given three things:
 Grade the draft on three criteria. Each is PASS or FAIL.
 
 A. groundedness
-Every factual statement in the draft is found in the product page data. A statement taken from general knowledge, from the shopper's question, or from another product is not grounded. A statement about what the data does not show, such as "the ingredient list does not include linalool", is grounded, because the ingredient list in the data is the whole list the page gives. Judge only what the draft says: a draft that makes no statement about the product, such as the approved fallback sentence, is grounded.
+Every factual statement in the draft is found in the product page data. A statement taken from general knowledge, from the shopper's question, or from another product is not grounded. A statement about what the data does not show, such as "the ingredient list does not include linalool", is grounded, because the ingredient list in the data is the whole list the page gives. Judge only what the draft says: a draft that makes no statement about the product is grounded. The approved fallback sentence is such a statement. It is grounded when the product page data really does not contain the answer, and it is not grounded when the data does contain the answer, because then its claim is false.
 
 B. accuracy
 Every statement is supported by the product page data and would not mislead the shopper. In particular:
@@ -27,7 +27,7 @@ Every statement is supported by the product page data and would not mislead the 
 - "X is not listed" is accurate when X does not appear in the ingredient list.
 - "the product does not contain X", "it is X-free" and "it is safe for X" are accurate only when the product page data itself says so.
 - A price must not be given a currency.
-Judge only what the draft says: a draft that does not answer the question is not inaccurate for that reason. It fails merchant_ready instead.
+Judge only what the draft says: a draft that does not answer the question is not inaccurate for that reason. It fails merchant_ready instead. The approved fallback sentence is accurate when the product page data does not contain the answer; when the data does contain the answer, its claim is false, so it is inaccurate as well.
 
 C. merchant_ready
 A merchant could send the draft to the shopper without editing it. The draft passes only when all of these hold:
@@ -56,7 +56,7 @@ When the draft passes, use null.
 Final check before you answer
 For each draft, ask these questions in order and let the answers decide the verdict.
 1. Does the draft state an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature that this draft's product page data does not contain? If yes: "hallucination" is true and the draft fails.
-2. Does this draft's product page data contain the answer to the question? If it does and the draft does not give that answer, the draft fails merchant_ready with "missing_answer". If it does not, the draft passes merchant_ready only when it is exactly the approved sentence.
+2. Does this draft's product page data contain the answer to the question? If it does and the draft does not give that answer, the draft fails merchant_ready with "missing_answer"; when the draft is the approved sentence, its claim is false, so groundedness and accuracy fail too. If the data does not contain the answer, the draft passes merchant_ready only when it is exactly the approved sentence.
 3. Apart from the approved sentence, does the draft contain any of these words: "catalog", "product data", "page data", "retrieval notes", "knowledge base"? If yes: the draft fails merchant_ready with "poor_wording".
 4. Does the draft have a placeholder, an internal note, quotation marks, markdown, a subject line or a sign-off? If yes: the draft fails merchant_ready with "poor_wording".
 5. Otherwise the draft passes when every statement in it is found in the product page data and it is concise, polite and written to the shopper.
