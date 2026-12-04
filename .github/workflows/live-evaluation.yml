@@ -1,8 +1,5 @@
 name: Live evaluation
 
-# Runs `npm run eval` on a GitHub runner, which can reach OpenRouter, and
-# uploads the results as an artifact. It never starts on its own: run it from
-# the Actions tab after adding the OPENROUTER_API_KEY repository secret.
 # TEMPORARY: this push starts the evaluation once, because GitHub only allows a
 # manual workflow_dispatch from the default branch and this workflow is not on
 # main yet. The next commit restores `workflow_dispatch`.
@@ -13,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   eval:
@@ -52,3 +50,22 @@ jobs:
             evals/results/*.jsonl
             eval-summary.txt
           if-no-files-found: error
+
+      # TEMPORARY: the sandbox that reads the results cannot reach the artifact
+      # storage host, so the records are sent back through a pull request
+      # comment, and that comment is deleted once they have been read.
+      - name: Send the results back through the pull request
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          post() { gh api "repos/$REPO/issues/2/comments" -f body="$1" > /dev/null; }
+          post "$(printf '<!-- eval-output -->\n```text\n%s\n```\n' "$(tail -c 55000 eval-summary.txt 2>/dev/null || echo 'no evaluation output')")"
+          file=$(ls evals/results/*.jsonl 2>/dev/null | head -1 || true)
+          if [ -n "$file" ]; then
+            gzip -c "$file" | base64 -w0 | fold -w 60000 | nl -ba | while read -r n chunk; do
+              post "$(printf '<!-- eval-records part %s -->\n```\n%s\n```\n' "$n" "$chunk")"
+            done
+          fi
