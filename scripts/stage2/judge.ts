@@ -329,6 +329,26 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Reasoning budget for the judge model, for models that spend their whole
+ * answer budget on reasoning unless they are capped.
+ *
+ *   STAGE2_JUDGE_REASONING_TOKENS  cap on reasoning tokens, e.g. 1200
+ *   STAGE2_JUDGE_REASONING_EFFORT  low | medium | high | minimal | none
+ */
+function readReasoningOptions(): { max_tokens: number } | { effort: string } | undefined {
+  const tokens = Number(process.env.STAGE2_JUDGE_REASONING_TOKENS?.trim() || "0");
+  if (Number.isInteger(tokens) && tokens > 0) return { max_tokens: tokens };
+  const effort = process.env.STAGE2_JUDGE_REASONING_EFFORT?.trim();
+  return effort ? { effort } : undefined;
+}
+
+/** Overrides the output budget of a judge call, e.g. to fit a reasoning cap plus the verdicts. */
+function readMaxOutputTokens(fallback: number): number {
+  const configured = Number(process.env.STAGE2_JUDGE_MAX_OUTPUT_TOKENS?.trim() || "0");
+  return Number.isInteger(configured) && configured > 0 ? configured : fallback;
+}
+
 let lastRequestAt = 0;
 
 /** Spaces judge calls out when STAGE2_JUDGE_MIN_INTERVAL_MS is set, for per-minute limits. */
@@ -374,6 +394,8 @@ async function callJudgeModel(
     appUrl: config.appUrl ?? undefined,
   });
 
+  const reasoning = readReasoningOptions();
+
   for (let attempt = 1; ; attempt += 1) {
     await pace();
     try {
@@ -385,6 +407,7 @@ async function callJudgeModel(
         maxOutputTokens: options.maxOutputTokens,
         maxRetries: 0,
         timeout: options.timeoutMs,
+        ...(reasoning ? { providerOptions: { openrouter: { reasoning } } } : {}),
       });
       return result.text;
     } catch (error) {
@@ -420,7 +443,7 @@ export async function judgeDraft(input: JudgeInput, config: JudgeConfig): Promis
     const text = await callJudgeModel(config, model, {
       system: JUDGE_SYSTEM_PROMPT,
       messages,
-      maxOutputTokens: JUDGE_SETTINGS.maxOutputTokens,
+      maxOutputTokens: readMaxOutputTokens(JUDGE_SETTINGS.maxOutputTokens),
       timeoutMs: JUDGE_SETTINGS.timeoutMs,
     });
 
@@ -494,7 +517,7 @@ export async function judgeBatch(
     const text = await callJudgeModel(config, model, {
       system: buildBatchSystemPrompt(),
       messages,
-      maxOutputTokens,
+      maxOutputTokens: readMaxOutputTokens(maxOutputTokens),
       timeoutMs,
     });
 

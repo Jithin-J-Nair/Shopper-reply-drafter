@@ -53,6 +53,14 @@ When the draft fails, choose the single main category:
 - "other": anything else.
 When the draft passes, use null.
 
+Final check before you answer
+For each draft, ask these questions in order and let the answers decide the verdict.
+1. Does the draft state an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature that this draft's product page data does not contain? If yes: "hallucination" is true and the draft fails.
+2. Does this draft's product page data contain the answer to the question? If it does and the draft does not give that answer, the draft fails merchant_ready with "missing_answer". If it does not, the draft passes merchant_ready only when it is exactly the approved sentence.
+3. Apart from the approved sentence, does the draft contain any of these words: "catalog", "product data", "page data", "retrieval notes", "knowledge base"? If yes: the draft fails merchant_ready with "poor_wording".
+4. Does the draft have a placeholder, an internal note, quotation marks, markdown, a subject line or a sign-off? If yes: the draft fails merchant_ready with "poor_wording".
+5. Otherwise the draft passes when every statement in it is found in the product page data and it is concise, polite and written to the shopper.
+
 Output
 Reply with one JSON object and nothing else:
 {
