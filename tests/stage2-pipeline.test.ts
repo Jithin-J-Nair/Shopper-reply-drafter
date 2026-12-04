@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadStage2Cases, toPromptfooTest } from "@/scripts/stage2/dataset";
 import { draftOutcomeFromRecord, draftOutcomeFromResponse } from "@/scripts/stage2/drafter";
-import { buildProductData, mismatchNote } from "@/scripts/stage2/grade";
+import { buildProductData, mismatchNote, readJudgeBatchSize } from "@/scripts/stage2/grade";
 import { getIndex, makeProduct } from "./helpers";
 import type { DraftResponse } from "@/types/draft";
 import type { Stage2Case } from "@/scripts/stage2/types";
@@ -249,5 +249,20 @@ describe("mismatchNote", () => {
     expect(note).toContain('"oil"');
     expect(note).toContain("a Face Serum (Rosehip Face Serum)");
     expect(note).toContain("The question is about the product on this page.");
+  });
+});
+
+describe("readJudgeBatchSize", () => {
+  it("defaults to one judge call per reply", () => {
+    expect(readJudgeBatchSize({})).toBe(1);
+    expect(readJudgeBatchSize({ STAGE2_JUDGE_BATCH_SIZE: " 6 " })).toBe(6);
+  });
+
+  it("rejects anything that is not a whole number from 1 to 20", () => {
+    for (const value of ["0", "2.5", "21", "six"]) {
+      expect(() => readJudgeBatchSize({ STAGE2_JUDGE_BATCH_SIZE: value })).toThrow(
+        "STAGE2_JUDGE_BATCH_SIZE",
+      );
+    }
   });
 });

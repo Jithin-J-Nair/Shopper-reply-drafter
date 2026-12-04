@@ -4,17 +4,25 @@ import {
   JUDGE_MODEL_CANDIDATES,
   JudgeConfigError,
   JudgeOutputError,
+  JUDGE_SETTINGS,
   computeVerdict,
   isInFlightCreditError,
   isJudgeCategory,
+  judgeRetryWaitMs,
   normalizeVerdict,
+  parseJudgeBatchOutput,
   parseJudgeOutput,
   readJudgeConfig,
   resetJudgeModel,
   resolveJudgeModel,
   type JudgeConfig,
 } from "@/scripts/stage2/judge";
-import { JUDGE_SYSTEM_PROMPT, buildJudgePrompt } from "@/scripts/stage2/rubric";
+import {
+  JUDGE_SYSTEM_PROMPT,
+  buildBatchJudgePrompt,
+  buildBatchSystemPrompt,
+  buildJudgePrompt,
+} from "@/scripts/stage2/rubric";
 import { UNANSWERABLE_REPLY } from "@/lib/prompt/template";
 import type { JudgeVerdict } from "@/scripts/stage2/types";
 
@@ -27,6 +35,16 @@ function config(overrides: Partial<JudgeConfig> = {}): JudgeConfig {
     appUrl: null,
     ...overrides,
   };
+}
+
+function apiError(statusCode: number, message: string): APICallError {
+  return new APICallError({
+    message,
+    url: "https://openrouter.ai/api/v1/chat/completions",
+    requestBodyValues: {},
+    statusCode,
+    responseBody: JSON.stringify({ error: { message } }),
+  });
 }
 
 const PASSING: JudgeVerdict = {
@@ -253,16 +271,6 @@ describe("judge prompt", () => {
 });
 
 describe("isInFlightCreditError", () => {
-  function apiError(statusCode: number, message: string): APICallError {
-    return new APICallError({
-      message,
-      url: "https://openrouter.ai/api/v1/chat/completions",
-      requestBodyValues: {},
-      statusCode,
-      responseBody: JSON.stringify({ error: { message } }),
-    });
-  }
-
   it("recognises the OpenRouter in-flight credit refusal", () => {
     expect(
       isInFlightCreditError(
@@ -278,5 +286,91 @@ describe("isInFlightCreditError", () => {
     expect(isInFlightCreditError(apiError(402, "Insufficient credits."))).toBe(false);
     expect(isInFlightCreditError(apiError(429, "Rate limit exceeded for in-flight requests."))).toBe(false);
     expect(isInFlightCreditError(new Error("network down"))).toBe(false);
+  });
+});
+
+describe("batched judge prompt", () => {
+  it("keeps the rubric and replaces the single-object output section", () => {
+    const prompt = buildBatchSystemPrompt();
+    expect(prompt).toContain("Critical failure rule");
+    expect(prompt).toContain(UNANSWERABLE_REPLY);
+    expect(prompt).toContain("several items in one message");
+    expect(prompt).toContain('"item": the 1-based item number');
+    expect(prompt).not.toContain("Reply with one JSON object and nothing else");
+    expect(prompt).not.toContain("You grade one draft at a time.");
+  });
+
+  it("numbers the items and gives each one its own product data", () => {
+    const prompt = buildBatchJudgePrompt([
+      { productData: "Title: A", question: "q1", draft: "d1" },
+      { productData: "Title: B", question: "q2", draft: "d2", mismatchNote: "note" },
+    ]);
+    expect(prompt).toContain("ITEM 1\nPRODUCT PAGE DATA\nTitle: A");
+    expect(prompt).toContain("ITEM 2\nPRODUCT PAGE DATA\nTitle: B");
+    expect(prompt).toContain("(note)");
+    expect(prompt.match(/DRAFT REPLY/g)).toHaveLength(2);
+  });
+});
+
+describe("parseJudgeBatchOutput", () => {
+  const pass = {
+    groundedness: "PASS",
+    accuracy: "PASS",
+    merchant_ready: "PASS",
+    final_verdict: "PASS",
+    reason: "Fine.",
+    hallucination: false,
+    failure_category: null,
+  };
+  const fail = {
+    groundedness: "PASS",
+    accuracy: "PASS",
+    merchant_ready: "FAIL",
+    final_verdict: "FAIL",
+    reason: "The answer is in the data.",
+    hallucination: false,
+    failure_category: "missing_answer",
+  };
+
+  it("reads a fenced array and keys the verdicts by item number", () => {
+    const text = `Here you go:\n\`\`\`json\n${JSON.stringify([{ item: 2, ...fail }, { item: 1, ...pass }])}\n\`\`\``;
+    const byItem = parseJudgeBatchOutput(text, 2);
+    expect(byItem.size).toBe(2);
+    expect(byItem.get(1)?.final_verdict).toBe("PASS");
+    expect(byItem.get(2)?.final_verdict).toBe("FAIL");
+    expect(byItem.get(2)?.failure_category).toBe("missing_answer");
+  });
+
+  it("uses the position when the item number is missing or out of range, and skips bad entries", () => {
+    const byItem = parseJudgeBatchOutput(
+      JSON.stringify([pass, { item: 9, groundedness: "PASS" }, "nope"]),
+      2,
+    );
+    expect(byItem.size).toBe(1);
+    expect(byItem.get(1)?.final_verdict).toBe("PASS");
+  });
+
+  it("throws when the answer has no array or no usable verdict", () => {
+    expect(() => parseJudgeBatchOutput(JSON.stringify(pass), 2)).toThrow(JudgeOutputError);
+    expect(() => parseJudgeBatchOutput('[{"item":1}]', 2)).toThrow(JudgeOutputError);
+  });
+});
+
+describe("judgeRetryWaitMs", () => {
+  it("waits for in-flight credits and for a per-minute limit", () => {
+    expect(judgeRetryWaitMs(apiError(402, "given your current in-flight requests"), 1)).toBe(
+      JUDGE_SETTINGS.inFlightRetryMs,
+    );
+    expect(judgeRetryWaitMs(apiError(429, "Rate limit exceeded: free-models-per-minute."), 2)).toBe(
+      JUDGE_SETTINGS.rateLimitRetryMs * 2,
+    );
+  });
+
+  it("does not retry an empty balance, a daily quota or an unknown failure", () => {
+    expect(
+      judgeRetryWaitMs(apiError(402, "This request's maximum cost exceeds your available credits."), 1),
+    ).toBeNull();
+    expect(judgeRetryWaitMs(apiError(429, "Rate limit exceeded: free-models-per-day."), 1)).toBeNull();
+    expect(judgeRetryWaitMs(new Error("boom"), 1)).toBeNull();
   });
 });

@@ -19,6 +19,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_MODEL } from "@/lib/config";
 import { loadStage2Cases } from "./dataset";
+import { readJudgeBatchSize } from "./grade";
 import { loadLocalEnv } from "./env";
 import { completeVerdicts, extractVerdicts, renderReport, summarize } from "./report";
 import type { Stage2Verdict } from "./types";
@@ -159,6 +160,7 @@ async function main(): Promise<void> {
     mode: replayFile ? "replay" : "live",
     replayFile,
     promptfooVersion: await readPromptfooVersion(),
+    judgeBatchSize: readJudgeBatchSize(),
   });
   await writeFile(REPORT_FILE, report, "utf8");
 

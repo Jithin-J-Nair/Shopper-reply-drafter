@@ -461,6 +461,8 @@ export interface ReportMeta {
   mode: "live" | "replay";
   replayFile: string | null;
   promptfooVersion: string | null;
+  /** Replies per judge call; 1 means one call per reply. */
+  judgeBatchSize?: number;
 }
 
 const MAX_EXAMPLES_PER_CATEGORY = 3;
@@ -649,7 +651,11 @@ export function renderReport(
         : "The replies were drafted in this run."
     }`,
     "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question and the draft. It did not see `answerable_from_page` or `expected_answer_note`.",
-    `- **Judge.** \`${meta.judgeModel}\` at temperature 0, one call per reply. The prompt is \`scripts/stage2/rubric.ts\`.`,
+    `- **Judge.** \`${meta.judgeModel}\` at temperature 0, ${
+      meta.judgeBatchSize && meta.judgeBatchSize > 1
+        ? `${meta.judgeBatchSize} replies per call, each reply judged against its own product data`
+        : "one call per reply"
+    }. The prompt is \`scripts/stage2/rubric.ts\`.`,
     "- **Critical failure rule.** The pipeline does not take the judge's `final_verdict` on trust. `scripts/stage2/judge.ts` recomputes it: a reply passes only when groundedness, accuracy and merchant readiness are all PASS and the hallucination flag is false. A reply that could not be graded is recorded as a FAIL and counted as ungraded.",
     `- **Harness.** promptfoo${meta.promptfooVersion ? ` ${meta.promptfooVersion}` : ""} runs the ${summary.total} cases defined by \`promptfooconfig.yaml\`; \`scripts/stage2/run.ts\` turns its results into this report.`,
     "",

@@ -1,6 +1,11 @@
 /**
  * Grades one drafted reply with the judge and turns the answer into the
  * result promptfoo stores for the test.
+ *
+ * One judge call per reply by default. When the judge model's request quota is
+ * too small for that, STAGE2_JUDGE_BATCH_SIZE=N sends N consecutive replies in
+ * one call; each reply is still judged against its own product data, and a
+ * reply the batch answer leaves out is judged on its own.
  */
 import { loadCatalog } from "@/lib/catalog/catalog-repository";
 import { buildAliasIndex } from "@/lib/ingredients/alias-index";
@@ -8,7 +13,15 @@ import { retrieveEvidence } from "@/lib/retrieval/evidence";
 import { detectProductMismatch } from "@/lib/retrieval/product-resolution";
 import { buildDraftPrompt } from "@/lib/prompt/build-prompt";
 import { loadStage2Cases } from "./dataset";
-import { judgeDraft, readJudgeConfig, type NormalizedVerdict } from "./judge";
+import { getDraftOutcome } from "./drafter";
+import {
+  judgeBatch,
+  judgeDraft,
+  readJudgeConfig,
+  type JudgeBatchItem,
+  type NormalizedVerdict,
+} from "./judge";
+import type { JudgeInput } from "./rubric";
 import type { DraftOutcome, PipelineCategory, Stage2Case, Stage2Verdict } from "./types";
 
 /** The subset of promptfoo's `GradingResult` that this assertion returns. */
@@ -42,6 +55,34 @@ export function mismatchNote(
   const mismatch = detectProductMismatch(testCase.question, testCase.product, aliasIndex);
   if (!mismatch) return null;
   return `The shopper's wording mentions ${mismatch.mentionedTypes.map((type) => `"${type}"`).join(", ")}, but the page data is for a ${testCase.product.productType} (${testCase.product.title}). The question is about the product on this page.`;
+}
+
+interface JudgedReply {
+  verdict: NormalizedVerdict;
+  model: string;
+  latencyMs: number;
+}
+
+type BatchEntry = { ok: true; value: JudgedReply } | { ok: false; error: string };
+
+const batchResults = new Map<string, BatchEntry>();
+let batchQueue: Promise<unknown> = Promise.resolve();
+
+/** Test helper: forgets the verdicts a batched judge call produced. */
+export function resetJudgeBatches(): void {
+  batchResults.clear();
+  batchQueue = Promise.resolve();
+}
+
+/** Replies per judge call. 1, the default, is one call per reply. */
+export function readJudgeBatchSize(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.STAGE2_JUDGE_BATCH_SIZE?.trim();
+  if (!raw) return 1;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 20) {
+    throw new Error("STAGE2_JUDGE_BATCH_SIZE must be an integer from 1 to 20.");
+  }
+  return value;
 }
 
 function toVerdict(
@@ -136,6 +177,117 @@ function toGradingResult(verdict: Stage2Verdict): PromptfooGradingResult {
   };
 }
 
+async function judgeInputFor(testCase: Stage2Case, draft: string): Promise<JudgeInput> {
+  const [productData, catalog] = await Promise.all([buildProductData(testCase), loadCatalog()]);
+  return {
+    productData,
+    question: testCase.question,
+    draft,
+    mismatchNote: mismatchNote(testCase, buildAliasIndex(catalog)),
+  };
+}
+
+async function judgeOne(
+  testCase: Stage2Case,
+  draft: string,
+  config: ReturnType<typeof readJudgeConfig>,
+): Promise<JudgedReply> {
+  const judged = await judgeDraft(await judgeInputFor(testCase, draft), config);
+  return { verdict: judged.verdict, model: judged.model, latencyMs: judged.latencyMs };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Judges this reply and the next ones that are not judged yet in a single
+ * call. Runs one batch at a time, so two tests of the same batch cannot each
+ * pay for it.
+ */
+async function judgeNextBatch(
+  testCase: Stage2Case,
+  outcome: DraftOutcome,
+  config: ReturnType<typeof readJudgeConfig>,
+  batchSize: number,
+): Promise<JudgedReply> {
+  const own = batchResults.get(testCase.questionId);
+  if (own) return unwrap(own);
+
+  const cases = await loadStage2Cases();
+  const start = cases.findIndex((item) => item.questionId === testCase.questionId);
+  const members = cases
+    .slice(start, start + batchSize)
+    .filter((item) => !batchResults.has(item.questionId));
+
+  const items: JudgeBatchItem[] = [];
+  const byId = new Map<string, { testCase: Stage2Case; draft: string }>();
+  for (const member of members) {
+    const memberOutcome =
+      member.questionId === outcome.question_id ? outcome : await getDraftOutcome(member);
+    if (memberOutcome.draft === null) continue;
+    const input = await judgeInputFor(member, memberOutcome.draft);
+    items.push({ id: member.questionId, input });
+    byId.set(member.questionId, { testCase: member, draft: memberOutcome.draft });
+  }
+
+  try {
+    const judged = await judgeBatch(items, config);
+    for (const [id, verdict] of judged.verdicts) {
+      batchResults.set(id, {
+        ok: true,
+        value: { verdict, model: judged.model, latencyMs: judged.latencyMs },
+      });
+    }
+  } catch (error) {
+    // The whole batch failed. Record that for every member so the later tests
+    // of the batch do not each ask the judge again.
+    for (const item of items) {
+      batchResults.set(item.id, { ok: false, error: errorMessage(error) });
+    }
+  }
+
+  // Anything the batch answer left out is judged on its own.
+  for (const item of items) {
+    if (batchResults.has(item.id)) continue;
+    const member = byId.get(item.id);
+    if (!member) continue;
+    try {
+      batchResults.set(item.id, {
+        ok: true,
+        value: await judgeOne(member.testCase, member.draft, config),
+      });
+    } catch (error) {
+      batchResults.set(item.id, { ok: false, error: errorMessage(error) });
+    }
+  }
+
+  const result = batchResults.get(testCase.questionId);
+  if (!result) throw new Error("The judge returned no verdict for this question.");
+  return unwrap(result);
+}
+
+function unwrap(entry: BatchEntry): JudgedReply {
+  if (entry.ok) return entry.value;
+  throw new Error(entry.error);
+}
+
+function judgeWithBatch(
+  testCase: Stage2Case,
+  outcome: DraftOutcome,
+  config: ReturnType<typeof readJudgeConfig>,
+  batchSize: number,
+): Promise<JudgedReply> {
+  const own = batchResults.get(testCase.questionId);
+  if (own) return Promise.resolve(unwrap(own));
+  const run = batchQueue.then(() => judgeNextBatch(testCase, outcome, config, batchSize));
+  batchQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /**
  * The promptfoo assertion: judge the reply and return the grading result.
  * A judge failure becomes a failed, ungraded row rather than a crash, so one
@@ -159,16 +311,11 @@ export async function gradeOutcome(outcome: DraftOutcome): Promise<PromptfooGrad
 
   try {
     const config = readJudgeConfig();
-    const productData = await buildProductData(testCase);
-    const judged = await judgeDraft(
-      {
-        productData,
-        question: testCase.question,
-        draft: outcome.draft,
-        mismatchNote: mismatchNote(testCase, buildAliasIndex(await loadCatalog())),
-      },
-      config,
-    );
+    const batchSize = readJudgeBatchSize();
+    const judged =
+      batchSize > 1
+        ? await judgeWithBatch(testCase, outcome, config, batchSize)
+        : await judgeOne(testCase, outcome.draft, config);
     return toGradingResult(
       toVerdict(outcome, judged.verdict, judged.model, judged.latencyMs),
     );

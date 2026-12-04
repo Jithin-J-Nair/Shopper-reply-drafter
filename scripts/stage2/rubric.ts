@@ -69,6 +69,40 @@ Reply with one JSON object and nothing else:
 export const JUDGE_REPAIR_INSTRUCTION =
   "Your previous answer was not a JSON object in the required format. Reply with the JSON object only, with the seven required keys and no other text.";
 
+/**
+ * The output section for a batched call. The rubric is identical; only the
+ * shape of the answer changes, so that one judge call can grade several
+ * replies when the judge model's request quota is too small for one call per
+ * reply.
+ */
+export const JUDGE_BATCH_OUTPUT = `Output
+You are grading several items in one message. Reply with one JSON array and nothing else. The array has exactly one object per item, in the same order as the items. Each object has these keys:
+{
+  "item": the 1-based item number,
+  "groundedness": "PASS" | "FAIL",
+  "accuracy": "PASS" | "FAIL",
+  "merchant_ready": "PASS" | "FAIL",
+  "final_verdict": "PASS" | "FAIL",
+  "reason": "one sentence of at most 30 words",
+  "hallucination": true | false,
+  "failure_category": one of the categories above, or null
+}
+Judge every item only against its own PRODUCT PAGE DATA, as if it were the only item in the message. Do not compare items and do not let one item's verdict change another. "final_verdict" is PASS only when groundedness, accuracy and merchant_ready are all PASS and hallucination is false.`;
+
+export const JUDGE_BATCH_REPAIR_INSTRUCTION =
+  "Your previous answer was not a JSON array in the required format. Reply with the JSON array only: one object per item, in item order, each with the eight required keys and no other text.";
+
+/** The single-reply rubric with the batched output section in place of the single-object one. */
+export function buildBatchSystemPrompt(): string {
+  const head = JUDGE_SYSTEM_PROMPT.replace(
+    "You grade one draft at a time.",
+    "You grade each draft on its own, even when several drafts are sent in one message.",
+  );
+  const cut = head.indexOf("\nOutput\n");
+  const rubric = cut === -1 ? head : head.slice(0, cut);
+  return `${rubric}\n\n${JUDGE_BATCH_OUTPUT}`;
+}
+
 export interface JudgeInput {
   /** The `{productData}` block the drafter was given. */
   productData: string;
@@ -92,4 +126,11 @@ export function buildJudgePrompt(input: JudgeInput): string {
     "DRAFT REPLY",
     input.draft,
   ].join("\n");
+}
+
+/** One numbered item per reply, each with its own product data, question and draft. */
+export function buildBatchJudgePrompt(inputs: readonly JudgeInput[]): string {
+  return inputs
+    .map((input, index) => `ITEM ${index + 1}\n${buildJudgePrompt(input)}`)
+    .join("\n\n");
 }

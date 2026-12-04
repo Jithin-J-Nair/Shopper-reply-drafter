@@ -1,7 +1,7 @@
 name: Stage 2 probe
 
-# Temporary: reports the key's free-model daily counter and whether the free
-# router is counted against it.
+# Temporary: grades the first 12 replayed replies with the free judge model in
+# batches of 6, to check the batched judge before the full run.
 on:
   push:
     branches:
@@ -16,55 +16,63 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free-model counter
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Grade the first 12 replies
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          JUDGE_MODEL: nvidia/nemotron-3-ultra-550b-a55b:free
+          STAGE2_DRAFTS_FILE: evals/stage2/replay/stage1-live-2026-12-04.jsonl
+          STAGE2_JUDGE_BATCH_SIZE: "6"
+          STAGE2_JUDGE_MIN_INTERVAL_MS: "4000"
+          PROMPTFOO_DISABLE_TELEMETRY: "1"
         run: |
           set +e
           fail() { echo "::error title=Stage 2 probe::$1"; exit 1; }
-          : > /tmp/summary.txt
-          log() { echo "$*" >> /tmp/summary.txt; echo "$*"; }
 
-          key_state() {
+          counter() {
             curl -s --max-time 30 https://openrouter.ai/api/v1/key -H "Authorization: Bearer $OPENROUTER_API_KEY" \
-              | jq -c '.data' 2>/dev/null
+              | jq -c '.data.free_model_daily_requests' 2>/dev/null
           }
-          call() {
-            local model="$1" label="$2"
-            local body
-            body=$(jq -n --arg model "$model" '{
-              model: $model, max_tokens: 60, temperature: 0,
-              messages: [{role: "user", content: "Return only this JSON object: {\"groundedness\":\"PASS\",\"accuracy\":\"PASS\",\"merchant_ready\":\"FAIL\",\"final_verdict\":\"FAIL\",\"reason\":\"short\"}"}]
-            }')
-            local headers text status
-            headers=$(mktemp)
-            text=$(curl -s --max-time 90 -D "$headers" -w '\n%{http_code}' https://openrouter.ai/api/v1/chat/completions \
-              -H "Authorization: Bearer $OPENROUTER_API_KEY" -H 'Content-Type: application/json' -d "$body")
-            status="${text##*$'\n'}"
-            text="${text%$'\n'*}"
-            log "$(date -u +%H:%M:%S) $label model=$model status=$status $(echo "$text" | jq -c 'if .error then {error: .error.message} else {model, provider, content: .choices[0].message.content} end' 2>/dev/null | head -c 300)"
-            log "  headers: $(grep -i '^x-ratelimit\|^retry-after' "$headers" | tr -d '\r' | tr '\n' ' ' | head -c 400)"
-          }
+          {
+            echo "free-model counter before: $(counter)"
+            echo "judge: $JUDGE_MODEL, batch size $STAGE2_JUDGE_BATCH_SIZE"
+          } > /tmp/summary.txt
 
-          log "key: $(key_state)"
-          call openrouter/free "R1"
-          log "key: $(key_state)"
-          call nvidia/nemotron-3-ultra-550b-a55b:free "N1"
-          log "key: $(key_state)"
-          call openrouter/free "R2"
-          call openrouter/free "R3"
-          log "key: $(key_state)"
+          npx promptfoo eval -c promptfooconfig.yaml --no-cache --no-progress-bar --no-table \
+            --filter-first-n 12 --max-concurrency 1 --output /tmp/sample.json > /tmp/sample.log 2>&1
+          echo "promptfoo exit: $?" >> /tmp/summary.txt
 
-          jq -n --rawfile summary /tmp/summary.txt \
-            '{name: "Stage 2 probe", head_sha: env.SHA, status: "completed", conclusion: "neutral", output: {title: "Stage 2 probe", summary: $summary, text: ""}}' \
+          if [ ! -f /tmp/sample.json ]; then
+            grep -v '^[[:space:]]*$' /tmp/sample.log | tail -n 8 | while IFS= read -r line; do
+              echo "::error title=Stage 2 probe log::${line:0:900}"
+            done
+            fail "promptfoo wrote no results"
+          fi
+
+          jq -c '.results.results[] | (.gradingResult.metadata // .gradingResult.componentResults[0].metadata // {question_id: .testCase.vars.question_id, error: (.response.error // .error // "no verdict")})' \
+            /tmp/sample.json > /tmp/sample-verdicts.jsonl
+          jq -r '.results.results[] | "\(.testCase.vars.question_id) \(.gradingResult.metadata.draft_source // "-") \(.gradingResult.metadata.final_verdict // "ERROR") [\(.gradingResult.metadata.failure_category // "-")] \(.gradingResult.metadata.judge_latency_ms // 0)ms :: \(.gradingResult.metadata.reason // .error // "-")"' \
+            /tmp/sample.json >> /tmp/summary.txt
+          echo "free-model counter after: $(counter)" >> /tmp/summary.txt
+          cat /tmp/summary.txt
+
+          gzip -9 -c /tmp/sample-verdicts.jsonl | base64 -w0 > /tmp/text.txt
+          jq -n --rawfile summary /tmp/summary.txt --rawfile text /tmp/text.txt \
+            '{name: "Stage 2 probe", head_sha: env.SHA, status: "completed", conclusion: "neutral", output: {title: "Stage 2 probe", summary: $summary, text: $text}}' \
             > /tmp/payload.json
           CREATED=$(gh api --method POST "repos/$REPO/check-runs" --input /tmp/payload.json --jq '.id' 2>&1) \
             || fail "check run create failed: $CREATED"
