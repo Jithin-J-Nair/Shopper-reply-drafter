@@ -5,6 +5,7 @@
 import { loadCatalog } from "@/lib/catalog/catalog-repository";
 import { buildAliasIndex } from "@/lib/ingredients/alias-index";
 import { retrieveEvidence } from "@/lib/retrieval/evidence";
+import { detectProductMismatch } from "@/lib/retrieval/product-resolution";
 import { buildDraftPrompt } from "@/lib/prompt/build-prompt";
 import { loadStage2Cases } from "./dataset";
 import { judgeDraft, readJudgeConfig, type NormalizedVerdict } from "./judge";
@@ -26,6 +27,21 @@ export async function buildProductData(testCase: Stage2Case): Promise<string> {
   const { evidence } = retrieveEvidence(testCase.product, testCase.question, aliasIndex);
   return buildDraftPrompt({ product: testCase.product, question: testCase.question, evidence })
     .productData;
+}
+
+/**
+ * Tells the judge that the wording names another product type. The inbox log
+ * pairs questions with product ids independently, so 53 of the 120 questions
+ * read as if they were about a different product. The question is still about
+ * the product on the page.
+ */
+export function mismatchNote(
+  testCase: Stage2Case,
+  aliasIndex: ReturnType<typeof buildAliasIndex>,
+): string | null {
+  const mismatch = detectProductMismatch(testCase.question, testCase.product, aliasIndex);
+  if (!mismatch) return null;
+  return `The shopper's wording mentions ${mismatch.mentionedTypes.map((type) => `"${type}"`).join(", ")}, but the page data is for a ${testCase.product.productType} (${testCase.product.title}). The question is about the product on this page.`;
 }
 
 function toVerdict(
@@ -145,7 +161,12 @@ export async function gradeOutcome(outcome: DraftOutcome): Promise<PromptfooGrad
     const config = readJudgeConfig();
     const productData = await buildProductData(testCase);
     const judged = await judgeDraft(
-      { productData, question: testCase.question, draft: outcome.draft },
+      {
+        productData,
+        question: testCase.question,
+        draft: outcome.draft,
+        mismatchNote: mismatchNote(testCase, buildAliasIndex(await loadCatalog())),
+      },
       config,
     );
     return toGradingResult(

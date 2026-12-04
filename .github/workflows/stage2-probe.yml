@@ -42,8 +42,14 @@ jobs:
           set +e
           fail() { echo "::error title=Stage 2 probe::$1"; exit 1; }
 
+          {
+            echo "credits: $(curl -s --max-time 30 https://openrouter.ai/api/v1/credits -H "Authorization: Bearer $OPENROUTER_API_KEY" | jq -c '.data // .')"
+            echo "judge key set: $([ -n "$JUDGE_MODEL_API_KEY" ] && echo yes || echo no)"
+          } > /tmp/summary.txt
+          cat /tmp/summary.txt
+
           npx promptfoo eval -c promptfooconfig.yaml --no-cache --no-progress-bar --no-table \
-            --filter-first-n 3 --max-concurrency 3 --output /tmp/smoke.json > /tmp/smoke.log 2>&1
+            --filter-first-n 3 --max-concurrency 1 --output /tmp/smoke.json > /tmp/smoke.log 2>&1
           code=$?
           echo "promptfoo exit: $code"
 
@@ -57,7 +63,7 @@ jobs:
           jq -c '.results.results[] | (.gradingResult.metadata // .gradingResult.componentResults[0].metadata // {question_id: .testCase.vars.question_id, error: (.response.error // .error // "no verdict")})' \
             /tmp/smoke.json > /tmp/smoke-verdicts.jsonl
           jq -r '.results.results[] | "\(.testCase.vars.question_id) success=\(.success) reason=\(.gradingResult.reason // .error // "-")"' \
-            /tmp/smoke.json > /tmp/summary.txt
+            /tmp/smoke.json >> /tmp/summary.txt
           cat /tmp/summary.txt
           gzip -9 -c /tmp/smoke-verdicts.jsonl | base64 -w0 > /tmp/text.txt
           jq -n --rawfile summary /tmp/summary.txt --rawfile text /tmp/text.txt \
