@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   checks: write
 
 jobs:
@@ -34,14 +35,23 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          set -o pipefail
-          echo "node $(node --version)"
-          echo "promptfoo $(npx promptfoo --version)"
-          printf 'probe ok\nnode %s\npromptfoo %s\n' "$(node --version)" "$(npx promptfoo --version)" > /tmp/summary.txt
+          set +e
+          fail() { echo "::error title=Stage 2 probe::$1"; exit 1; }
+
+          NODE_VERSION=$(node --version) || fail "node --version failed"
+          PROMPTFOO_VERSION=$(npx promptfoo --version 2>&1) || fail "promptfoo --version failed: $PROMPTFOO_VERSION"
+          echo "node $NODE_VERSION, promptfoo $PROMPTFOO_VERSION"
+
+          printf 'probe ok\nnode %s\npromptfoo %s\n' "$NODE_VERSION" "$PROMPTFOO_VERSION" > /tmp/summary.txt
           head -c 200000 /dev/urandom | gzip -9 | base64 -w0 > /tmp/text.txt
           jq -n --rawfile summary /tmp/summary.txt --rawfile text /tmp/text.txt \
-            '{output: {title: "Stage 2 probe", summary: $summary, text: $text}}' > /tmp/payload.json
-          CHECK_RUN=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[0].check_run_url')
+            '{output: {title: "Stage 2 probe", summary: $summary, text: $text}}' > /tmp/payload.json \
+            || fail "jq failed"
+
+          JOBS=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" 2>&1) || fail "jobs api failed: $JOBS"
+          CHECK_RUN=$(printf '%s' "$JOBS" | jq -r '.jobs[0].check_run_url')
           echo "check run: $CHECK_RUN"
-          gh api --method PATCH "$CHECK_RUN" --input /tmp/payload.json --jq '.output.title'
-          echo "patched"
+
+          PATCHED=$(gh api --method PATCH "$CHECK_RUN" --input /tmp/payload.json --jq '.output.title' 2>&1) \
+            || fail "check run patch failed: $PATCHED"
+          echo "patched: $PATCHED"
