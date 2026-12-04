@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  MEANINGFUL_HALLUCINATION_RATE,
+  ALLOWED_HALLUCINATION_RATE,
   PASS_BAR,
   completeVerdicts,
   extractVerdicts,
@@ -138,31 +138,33 @@ describe("summarize", () => {
     expect(summary.hallucinationPct).toBe(23.1);
   });
 
-  it("sets the pass bar at 85% of the replies, rounded up", () => {
+  it("sets the pass bar at 60% of the replies, rounded up, and allows no hallucination", () => {
     const verdicts = build(120, 0);
     const summary = summarize(verdicts, casesFor(verdicts));
     expect(summary.passBar).toBe(PASS_BAR);
-    expect(summary.passBarCount).toBe(102);
-    expect(summary.meaningfulHallucinationCount).toBe(3);
-    expect(summary.meaningfulHallucinationRate).toBe(MEANINGFUL_HALLUCINATION_RATE);
+    expect(summary.passBarCount).toBe(72);
+    expect(summary.allowedHallucinations).toBe(0);
+    expect(summary.allowedHallucinationRate).toBe(ALLOWED_HALLUCINATION_RATE);
   });
 
   it("recommends DO NOT ADVANCE below the bar", () => {
-    const verdicts = build(101, 19);
+    const verdicts = build(71, 49);
     const summary = summarize(verdicts, casesFor(verdicts));
     expect(summary.meetsBar).toBe(false);
     expect(summary.recommendation).toBe("DO NOT ADVANCE");
-    expect(summary.recommendationReasons.join(" ")).toMatch(/1 more replies would have to pass/);
+    expect(summary.recommendationReasons.join(" ")).toMatch(/1 more reply would have to pass/);
   });
 
   it("recommends PASS TO PILOT at the bar with no hallucinations", () => {
-    const verdicts = build(102, 18);
+    const verdicts = build(72, 48);
     const summary = summarize(verdicts, casesFor(verdicts));
     expect(summary.meetsBar).toBe(true);
+    expect(summary.hallucinationsExceedAllowance).toBe(false);
     expect(summary.recommendation).toBe("PASS TO PILOT");
+    expect(summary.recommendationReasons.join(" ")).toMatch(/meets the 60% bar of 72 replies/);
   });
 
-  it("stops for hallucinations at a meaningful frequency even above the bar", () => {
+  it("does not advance for any hallucination, even above the bar", () => {
     const verdicts = [
       ...build(117, 0),
       ...build(0, 3, { hallucination: true, groundedness: "FAIL", failure_category: "hallucinated_ingredient" }).map(
@@ -171,12 +173,13 @@ describe("summarize", () => {
     ];
     const summary = summarize(verdicts, casesFor(verdicts));
     expect(summary.meetsBar).toBe(true);
-    expect(summary.hallucinationsMeaningful).toBe(true);
+    expect(summary.hallucinationsExceedAllowance).toBe(true);
     expect(summary.recommendation).toBe("DO NOT ADVANCE");
-    expect(summary.recommendationReasons[0]).toMatch(/hallucination/);
+    expect(summary.recommendationReasons[0]).toMatch(/make up a fact/);
+    expect(summary.recommendationReasons[0]).toMatch(/allows none/);
   });
 
-  it("passes with isolated hallucinations but asks for a review", () => {
+  it("does not advance for a single hallucination", () => {
     const verdicts = [
       ...build(119, 0),
       ...build(0, 1, { hallucination: true, groundedness: "FAIL", failure_category: "hallucinated_feature" }).map(
@@ -184,9 +187,19 @@ describe("summarize", () => {
       ),
     ];
     const summary = summarize(verdicts, casesFor(verdicts));
-    expect(summary.hallucinationsMeaningful).toBe(false);
-    expect(summary.recommendation).toBe("PASS TO PILOT");
-    expect(summary.recommendationReasons.join(" ")).toMatch(/Review and fix them before the pilot/);
+    expect(summary.hallucinationsExceedAllowance).toBe(true);
+    expect(summary.recommendation).toBe("DO NOT ADVANCE");
+  });
+
+  it("reports the bar and the history of the change", () => {
+    const verdicts = build(61, 59);
+    const report = renderReport(summarize(verdicts, casesFor(verdicts)), verdicts, META);
+    expect(report).toContain("60% send-ready");
+    expect(report).toContain("at least 72 of the 120 replies");
+    expect(report).toContain("no made-up facts");
+    expect(report).toContain("any hallucination is a DO NOT ADVANCE");
+    expect(report).toContain("first written with an 85% bar");
+    expect(report).toContain("The bar allows none.");
   });
 
   it("does not advance when a reply could not be graded", () => {

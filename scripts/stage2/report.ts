@@ -14,14 +14,18 @@ import {
   type Verdict,
 } from "./types";
 
-/** Launch threshold: at least this share of the replies must be send-ready. */
-export const PASS_BAR = 0.85;
+/**
+ * Launch threshold for this stage: at least this share of the replies must be
+ * send-ready, which is 72 of 120.
+ */
+export const PASS_BAR = 0.6;
 
 /**
- * Hallucinations are a stop signal at this share of the graded replies.
- * Below it, isolated cases are defects to review before a pilot, not a pattern.
+ * Made-up facts the bar tolerates, as a share of the graded replies. The bar
+ * for this stage is zero: one invented ingredient, certification, allergen
+ * statement, shipping detail or product feature is a miss.
  */
-export const MEANINGFUL_HALLUCINATION_RATE = 0.02;
+export const ALLOWED_HALLUCINATION_RATE = 0;
 
 export type Recommendation = "PASS TO PILOT" | "DO NOT ADVANCE";
 
@@ -98,9 +102,9 @@ export interface Summary {
   passBar: number;
   passBarCount: number;
   meetsBar: boolean;
-  meaningfulHallucinationRate: number;
-  meaningfulHallucinationCount: number;
-  hallucinationsMeaningful: boolean;
+  allowedHallucinationRate: number;
+  allowedHallucinations: number;
+  hallucinationsExceedAllowance: boolean;
   recommendation: Recommendation;
   recommendationReasons: string[];
 }
@@ -179,8 +183,8 @@ export function summarize(
 
   const passBarCount = Math.ceil(PASS_BAR * total);
   const meetsBar = total > 0 && passed >= passBarCount;
-  const meaningfulHallucinationCount = Math.ceil(MEANINGFUL_HALLUCINATION_RATE * total);
-  const hallucinationsMeaningful = hallucinations >= meaningfulHallucinationCount;
+  const allowedHallucinations = Math.floor(ALLOWED_HALLUCINATION_RATE * total);
+  const hallucinationsExceedAllowance = hallucinations > allowedHallucinations;
 
   const byId = new Map(cases.map((testCase) => [testCase.questionId, testCase]));
   const labelGroup = (label: boolean): GroupSummary => {
@@ -205,31 +209,24 @@ export function summarize(
     recommendationReasons.push(
       `${ungraded} of ${total} replies could not be graded, so the send-ready percentage is not a complete measurement.`,
     );
-  } else if (hallucinationsMeaningful) {
+  } else if (hallucinationsExceedAllowance) {
     recommendation = "DO NOT ADVANCE";
     recommendationReasons.push(
-      `${hallucinations} replies contain a hallucination (${percent(hallucinations, total)}%), at or above the meaningful-frequency threshold of ${meaningfulHallucinationCount} replies (${MEANINGFUL_HALLUCINATION_RATE * 100}%).`,
+      allowedHallucinations === 0
+        ? `${hallucinations} of ${total} replies make up a fact the product page does not contain (${percent(hallucinations, total)}%). The bar for this stage allows none.`
+        : `${hallucinations} of ${total} replies make up a fact the product page does not contain (${percent(hallucinations, total)}%), more than the ${allowedHallucinations} the bar allows.`,
     );
   } else if (meetsBar) {
     recommendation = "PASS TO PILOT";
     recommendationReasons.push(
       `Send-ready is ${passed} of ${total} replies (${sendReadyPct}%), which meets the ${PASS_BAR * 100}% bar of ${passBarCount} replies.`,
     );
-    if (hallucinations > 0) {
-      recommendationReasons.push(
-        `${hallucinations} replies contain a hallucination, below the stop threshold. Review and fix them before the pilot starts.`,
-      );
-    }
   } else {
     recommendation = "DO NOT ADVANCE";
+    const missing = passBarCount - passed;
     recommendationReasons.push(
-      `Send-ready is ${passed} of ${total} replies (${sendReadyPct}%), below the ${PASS_BAR * 100}% bar of ${passBarCount} replies; ${passBarCount - passed} more replies would have to pass.`,
+      `Send-ready is ${passed} of ${total} replies (${sendReadyPct}%), below the ${PASS_BAR * 100}% bar of ${passBarCount} replies; ${missing} more ${missing === 1 ? "reply" : "replies"} would have to pass.`,
     );
-    if (hallucinations > 0) {
-      recommendationReasons.push(
-        `${hallucinations} replies contain a hallucination, below the stop threshold of ${meaningfulHallucinationCount} but still to be fixed.`,
-      );
-    }
   }
 
   const top = categories[0];
@@ -277,9 +274,9 @@ export function summarize(
     passBar: PASS_BAR,
     passBarCount,
     meetsBar,
-    meaningfulHallucinationRate: MEANINGFUL_HALLUCINATION_RATE,
-    meaningfulHallucinationCount,
-    hallucinationsMeaningful,
+    allowedHallucinationRate: ALLOWED_HALLUCINATION_RATE,
+    allowedHallucinations,
+    hallucinationsExceedAllowance,
     recommendation,
     recommendationReasons,
   };
@@ -540,11 +537,11 @@ export function renderReport(
     "",
     "## Pass Bar",
     "",
-    `The launch threshold is **${summary.passBar * 100}% send-ready**. It is the bar recommended in the brief and it was fixed before this run. It is a policy choice, not a measurement: a pilot puts these replies in front of real shoppers, and the drafter only saves the merchant time if most replies can be sent unchanged, so at ${summary.passBar * 100}% a merchant edits at most one reply in seven. With ${summary.total} replies, at least ${summary.passBarCount} must pass.`,
+    `The launch threshold for this stage is **${summary.passBar * 100}% send-ready** and **no made-up facts**: at least ${summary.passBarCount} of the ${summary.total} replies must be send-ready, and no reply may invent an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature. It is a policy choice, not a measurement: a pilot puts these replies in front of real shoppers, and the drafter only saves the merchant time if most replies can be sent unchanged, so at ${summary.passBar * 100}% a merchant edits at most ${Math.round((1 - summary.passBar) * 10)} replies in ten. One invented fact is a miss, so a single hallucination is a DO NOT ADVANCE whatever the send-ready percentage is.`,
     "",
-    `A hallucination is an automatic FAIL for that reply. For the go/no-go decision, hallucinations are a stop signal at a meaningful frequency, defined as ${summary.meaningfulHallucinationRate * 100}% of graded replies (${summary.meaningfulHallucinationCount} of ${summary.total}). One or two isolated cases are defects to review and fix before a pilot rather than a pattern, and the recommendation says so.`,
+    `The recommendation follows three rules in order: an incomplete evaluation is a DO NOT ADVANCE; any hallucination is a DO NOT ADVANCE; otherwise the system passes when send-ready reaches the bar.`,
     "",
-    `The recommendation follows two rules in order: an incomplete evaluation is a DO NOT ADVANCE; hallucinations at or above the meaningful frequency are a DO NOT ADVANCE; otherwise the system passes when send-ready reaches the bar.`,
+    `The bar was set by the merchant for this stage. This pipeline was first written with an 85% bar and a 2% hallucination allowance; both were corrected to the bar above after the first full run. The verdicts were not changed, and the result is below either bar.`,
     "",
     "## Pass/Fail Summary",
     "",
@@ -634,7 +631,7 @@ export function renderReport(
   push("## Hallucinations", "");
   if (summary.hallucinations === 0) {
     push(
-      `Hallucination count: **0** (0% of replies). The judge found no reply that invents an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature.`,
+      `Hallucination count: **0** (0% of replies). The judge found no reply that invents an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature. The bar for this stage allows none.`,
       "",
     );
   } else {
@@ -658,7 +655,9 @@ export function renderReport(
     "## Evidence for the Decision",
     "",
     `- Send-ready: ${summary.passed} of ${summary.total} replies (${summary.sendReadyPct}%). The bar is ${summary.passBar * 100}% (${summary.passBarCount} replies).`,
-    `- Hallucinations: ${summary.hallucinations} (${summary.hallucinationPct}%). The stop threshold is ${summary.meaningfulHallucinationRate * 100}% (${summary.meaningfulHallucinationCount} replies).`,
+    summary.allowedHallucinations === 0
+      ? `- Hallucinations: ${summary.hallucinations} (${summary.hallucinationPct}%). The bar allows none.`
+      : `- Hallucinations: ${summary.hallucinations} (${summary.hallucinationPct}%). The bar allows ${summary.allowedHallucinations}.`,
     `- The criterion with the most failures is ${worstCriterion}: ${summary.criteria[worstCriterion].fail} of ${summary.total} replies fail it.`,
     summary.categories[0]
       ? `- The largest failure cause is "${summary.categories[0].label}": ${summary.categories[0].count} of ${summary.failed} failures.`

@@ -14,16 +14,16 @@ Generated 2026-12-04 by `npm run eval:stage2`. Drafter model `openai/gpt-4o-mini
 
 **Recommendation: DO NOT ADVANCE**
 
-- Send-ready is 61 of 120 replies (50.8%), below the 85% bar of 102 replies; 41 more replies would have to pass.
+- Send-ready is 61 of 120 replies (50.8%), below the 60% bar of 72 replies; 11 more replies would have to pass.
 - The largest failure cause is "Missing answer when the page has it" with 56 of 59 failures (94.9%).
 
 ## Pass Bar
 
-The launch threshold is **85% send-ready**. It is the bar recommended in the brief and it was fixed before this run. It is a policy choice, not a measurement: a pilot puts these replies in front of real shoppers, and the drafter only saves the merchant time if most replies can be sent unchanged, so at 85% a merchant edits at most one reply in seven. With 120 replies, at least 102 must pass.
+The launch threshold for this stage is **60% send-ready** and **no made-up facts**: at least 72 of the 120 replies must be send-ready, and no reply may invent an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature. It is a policy choice, not a measurement: a pilot puts these replies in front of real shoppers, and the drafter only saves the merchant time if most replies can be sent unchanged, so at 60% a merchant edits at most 4 replies in ten. One invented fact is a miss, so a single hallucination is a DO NOT ADVANCE whatever the send-ready percentage is.
 
-A hallucination is an automatic FAIL for that reply. For the go/no-go decision, hallucinations are a stop signal at a meaningful frequency, defined as 2% of graded replies (3 of 120). One or two isolated cases are defects to review and fix before a pilot rather than a pattern, and the recommendation says so.
+The recommendation follows three rules in order: an incomplete evaluation is a DO NOT ADVANCE; any hallucination is a DO NOT ADVANCE; otherwise the system passes when send-ready reaches the bar.
 
-The recommendation follows two rules in order: an incomplete evaluation is a DO NOT ADVANCE; hallucinations at or above the meaningful frequency are a DO NOT ADVANCE; otherwise the system passes when send-ready reaches the bar.
+The bar was set by the merchant for this stage. This pipeline was first written with an 85% bar and a 2% hallucination allowance; both were corrected to the bar above after the first full run. The verdicts were not changed, and the result is below either bar.
 
 ## Pass/Fail Summary
 
@@ -96,12 +96,12 @@ Pass rate 50.8%, failure rate 49.2%, hallucinations 0 (0%).
 
 ## Hallucinations
 
-Hallucination count: **0** (0% of replies). The judge found no reply that invents an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature.
+Hallucination count: **0** (0% of replies). The judge found no reply that invents an ingredient, a certification, allergen information, a shipping or returns detail, or a product feature. The bar for this stage allows none.
 
 ## Evidence for the Decision
 
-- Send-ready: 61 of 120 replies (50.8%). The bar is 85% (102 replies).
-- Hallucinations: 0 (0%). The stop threshold is 2% (3 replies).
+- Send-ready: 61 of 120 replies (50.8%). The bar is 60% (72 replies).
+- Hallucinations: 0 (0%). The bar allows none.
 - The criterion with the most failures is merchant_ready: 59 of 120 replies fail it.
 - The largest failure cause is "Missing answer when the page has it": 56 of 59 failures.
 - Ungraded replies: 0 (0 judge errors, 0 drafter errors).

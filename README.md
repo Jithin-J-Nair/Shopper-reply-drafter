@@ -40,7 +40,7 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (205 tests, no network) |
+| `npm test` | Vitest suite (206 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
@@ -331,7 +331,7 @@ sees the inbox labels.
 - Judge client and the critical failure rule: `scripts/stage2/judge.ts`
 - Report: `draft-grading-report.md`, written by the run
 - Raw verdicts: `evals/stage2/verdicts.jsonl`
-- Launch bar: 85% send-ready; hallucinations at 2% or more are a stop signal
+- Launch bar: 60% send-ready (72 of 120) and no made-up ingredient, certification, allergen statement, shipping detail or product feature
 
 The pipeline does not take the judge's own `final_verdict` on trust. It
 recomputes the verdict: a reply passes only when all three criteria are PASS and
@@ -358,15 +358,16 @@ was graded; none was left ungraded.
 | Total replies evaluated | 120 |
 | Total passed | 61 |
 | Total failed | 59 |
-| Send-ready | 50.8% (the bar is 85%, 102 replies) |
+| Send-ready | 50.8% (the bar is 60%, 72 replies) |
 | Hallucinations | 0 |
 
-**Recommendation: DO NOT ADVANCE.** 56 of the 59 failures are one thing: the
-drafter sent the fallback sentence although the page contains the answer, for
-example when the shopper asks whether an ingredient is in the product and the
-ingredient list is given. The other three are replies that mention "the
-catalog". Nothing was invented: no ingredient, certification, allergen
-statement, shipping detail or feature was hallucinated.
+**Recommendation: DO NOT ADVANCE.** 61 send-ready replies are 11 short of the
+72 the bar needs. 56 of the 59 failures are one thing: the drafter sent the
+fallback sentence although the page contains the answer, for example when the
+shopper asks whether an ingredient is in the product and the ingredient list is
+given. The other three are replies that mention "the catalog". Nothing was
+invented: no ingredient, certification, allergen statement, shipping detail or
+feature was made up, which is the second half of the bar.
 
 | Reply came from | Replies | Passed | Failed |
 | --- | --- | --- | --- |
@@ -412,6 +413,11 @@ One thing to know about this run: four replies say "any name the catalog uses
 for it". The judge failed three of them for wording and passed Q-080, so the
 send-ready count may be one reply too high. The report lists this under Wording
 Cross-Check.
+
+The bar was corrected after the run, from the 85% and 2% hallucination
+allowance the pipeline was first written with to the 60% and zero made-up facts
+set for this stage. The verdicts were not changed, and 61 of 120 is below
+either bar.
 
 ## API
 
@@ -473,7 +479,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 205 tests against the real catalog file and a stub model. They
+`npm test` runs 206 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service, the
 API route, and the Stage 2 pipeline (judge output parsing, the critical failure
