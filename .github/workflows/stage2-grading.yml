@@ -34,7 +34,7 @@ on:
         description: JSONL file of replies to replay; empty drafts them again
         required: false
         type: string
-        default: evals/stage2/replay/stage1-live-2026-12-04.jsonl
+        default: evals/stage2/replay/stage1-live-2026-12-05.jsonl
   workflow_call:
     inputs:
       judge_model:
@@ -52,7 +52,7 @@ on:
       drafts_file:
         required: false
         type: string
-        default: evals/stage2/replay/stage1-live-2026-12-04.jsonl
+        default: evals/stage2/replay/stage1-live-2026-12-05.jsonl
 permissions:
   contents: read
   checks: write
@@ -65,7 +65,7 @@ jobs:
       JUDGE_MODEL: ${{ inputs.judge_model || 'nvidia/nemotron-3-ultra-550b-a55b:free' }}
       STAGE2_JUDGE_BATCH_SIZE: ${{ inputs.batch_size || '6' }}
       STAGE2_JUDGE_REASONING_TOKENS: ${{ inputs.reasoning_tokens || '1200' }}
-      STAGE2_DRAFTS_FILE: ${{ inputs.drafts_file || 'evals/stage2/replay/stage1-live-2026-12-04.jsonl' }}
+      STAGE2_DRAFTS_FILE: ${{ inputs.drafts_file || 'evals/stage2/replay/stage1-live-2026-12-05.jsonl' }}
     steps:
       - uses: actions/checkout@v4
 

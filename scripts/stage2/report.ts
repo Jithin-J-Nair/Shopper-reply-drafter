@@ -50,7 +50,7 @@ export const CATEGORY_LABELS: Record<FailureCategory, string> = {
 
 export const SOURCE_LABELS: Record<DraftSource, string> = {
   model: "Model reply that passed the grounding check",
-  model_fallback: "Model wrote the fallback sentence",
+  model_fallback: "Model wrote the no-answer reply",
   preflight: "Pre-flight guard refusal",
   guard_replaced: "Draft replaced by the grounding check",
   error: "No reply",
@@ -825,7 +825,7 @@ export function renderReport(
         ]
       : []),
     "- The judge sees one product page. It cannot check a statement about the catalog as a whole beyond the retrieval notes it is given.",
-    "- The drafter's grounding check runs before the judge and replaces a draft with the fallback sentence, so those replies are graded as the fallback, not as what the model first wrote.",
+    "- The drafter's grounding check runs before the judge and replaces a draft with the fixed no-answer reply, so those replies are graded as that reply, not as what the model first wrote.",
     "",
     "## Reproduce",
     "",
@@ -841,7 +841,9 @@ export function renderReport(
             : []),
         ]
       : []),
-    "npm run eval:stage2          # draft all 120 replies, judge them, write this report",
+    meta.mode === "replay"
+      ? "npm run eval:stage2          # replay the replies in that file, judge them, write this report"
+      : "npm run eval:stage2          # draft all 120 replies, judge them, write this report",
     "npm run eval:stage2:report   # rebuild this report from the last promptfoo results",
     "```",
     "",

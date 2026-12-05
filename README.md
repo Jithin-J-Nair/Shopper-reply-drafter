@@ -40,7 +40,7 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (210 tests, no network) |
+| `npm test` | Vitest suite (211 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
@@ -270,23 +270,23 @@ Options: `--limit <n>`, `--ids Q-001,Q-002`, `--concurrency <n>`, `--out <path>`
 
 ### Live run
 
-`npm run eval` was run on 2026-12-04 with `openai/gpt-4o-mini` at temperature 0.
-It ran on a GitHub runner through the `Live evaluation` workflow, because the
-development sandbox cannot reach `openrouter.ai`. All 120 questions completed
-with no errors; the 85 model calls took 0.5 to 1.8 seconds each (median 0.7).
-The fixed reply had one sentence in that run; it has since gained the second
-sentence that hands the question to the merchant.
+`npm run eval` was run on 2026-12-05 with `openai/gpt-4o-mini` at temperature 0.
+It ran on a GitHub runner (Actions run 47377664327), because the development
+sandbox cannot reach `openrouter.ai`. All 120 questions completed with no
+errors; the 85 model calls took 0.6 to 1.1 seconds each (median 0.8). This is
+the run the Stage 2 report grades. The first live run, on 2026-12-04, used the
+one-sentence fixed reply; the second sentence that hands the question to the
+merchant is the only change between the two runs.
 
 | Outcome | Questions |
 | --- | --- |
-| Answered: the draft passed the grounding check | 12 |
+| Answered: the draft passed the grounding check | 9 |
 | Refused by the pre-flight guard, no model call | 35 |
-| The model replied with the fallback sentence | 68 |
-| Draft replaced for unsupported terms | 5 |
+| The model replied with the fixed no-answer reply | 72 |
+| Draft replaced for unsupported terms | 4 |
 
-Against the source labels, 11 of the 77 questions labelled answerable were
-answered and 66 were not. One of the 43 labelled unanswerable was answered
-(Q-080).
+Against the source labels, 9 of the 77 questions labelled answerable were
+answered and 68 were not. None of the 43 labelled unanswerable was answered.
 
 **What the model writes when it answers.** One or two short sentences that quote
 the record:
@@ -295,28 +295,29 @@ the record:
 
 > Q-087, DSP-004, "Is there shea butter in this one?": Yes, this product contains shea butter, listed as Butyrospermum Parkii (Shea) Butter in the ingredients. Please note that it is made in a facility that also handles tree nuts.
 
-**Where it abstains.** The model returned the exact fallback sentence for 68 of
+> Q-117, DSP-033, "does this one have almond in it?": The product does not list almond in the ingredient list under that name or any name the catalog uses for it.
+
+**Where it abstains.** The model returned the fixed no-answer reply for 72 of
 the 85 calls.
 
-- 38 are questions whose named ingredient (`ingredient_mentioned` in the log) is not in the product's ingredient list. 44 such questions reached the model; it answered 6, five of them with "not listed" wording.
-- 22 are usage, size and price questions. The 11 size and price questions ask about a size the record does not list, or about a refill. The 11 usage questions ask about specifics the usage instructions do not cover, such as patch testing, the number of pumps or use on the lips.
-- 8 name no ingredient, for example "is this fragrance free?" and "is this balm nut-free?".
+- 39 are questions whose named ingredient (`ingredient_mentioned` in the log) is not in the product's ingredient list. 41 such questions reached the model; it answered one, with "not listed" wording.
+- 31 name no ingredient: 11 usage questions (how often, patch testing, the number of pumps, use on the lips), 11 size and price questions (a size the record does not list, a refill, a multi-buy discount), and 9 that ask whether the product is nut-free, fragrance-free, paraben-free or free of essential oils.
+- 2 name an ingredient the product does list (vitamin E, Q-007 and Q-070).
 
-**What the guard replaced.** Five drafts were replaced for unsupported terms.
-The flagged words were `comes` and `priced` (Q-043, Q-052), `lathering` (Q-044),
-`regardless` (Q-111) and the product id `DSP-004` (Q-076). These are ordinary
-words and an id the shopper used, so the lexical check is stricter than the
-record requires. The results file does not keep the model's raw text, so only
-the flagged words are known for these five.
+**What the guard replaced.** Four drafts were replaced for unsupported terms.
+The flagged words were `get` (Q-046), `comes` and `priced` (Q-052), `dsp`, `004`
+and `get` (Q-076) and `regardless` (Q-111). These are ordinary words and an id
+the shopper used, so the lexical check is stricter than the record requires.
+The results file does not keep the model's raw text, so only the flagged words
+are known for these four.
 
-**What this means.** With this model and this prompt the drafter answers 12 of
+**What this means.** With this model and this prompt the drafter answers 9 of
 the 120 inbox questions. The dry run's "85 would call the model" says how many
 questions reach the model, not how many get an answer. The prompt has not been
 changed in response to this run.
 
-The results are the `eval-results` artifact of the workflow run and, in the
-development workspace, `evals/results/2026-12-04T14-15-40-995Z.jsonl`. Results
-are not committed.
+The replies are `evals/stage2/replay/stage1-live-2026-12-05.jsonl`, the file the
+Stage 2 report grades. The first run's replies are not committed.
 
 ## Stage 2: grading the replies
 
@@ -343,7 +344,7 @@ a FAIL and counted as ungraded.
 Environment: `JUDGE_MODEL_API_KEY` (falls back to `OPENROUTER_API_KEY`) and
 `JUDGE_MODEL` (default: the first available candidate listed in
 `scripts/stage2/judge.ts`). To grade a frozen run instead of drafting again:
-`STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-04.jsonl npm run eval:stage2`.
+`STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-05.jsonl npm run eval:stage2`.
 
 The `Stage 2 grading` workflow runs the same command on a GitHub runner, uploads
 the report as an artifact and publishes the verdicts on a check run of the
@@ -352,31 +353,30 @@ the file of replies to replay.
 
 ### Result
 
-The 120 replies of the live Stage 1 run were graded on 2026-12-04. Every reply
-was graded; none was left ungraded.
+The 120 replies of the live Stage 1 run of 2026-12-05 were graded on 2026-12-05.
+Every reply was graded; none was left ungraded.
 
 | Measure | Value |
 | --- | --- |
 | Total replies evaluated | 120 |
-| Total passed | 61 |
-| Total failed | 59 |
-| Send-ready | 50.8% (the bar is 60%, 72 replies) |
+| Total passed | 66 |
+| Total failed | 54 |
+| Send-ready | 55% (the bar is 60%, 72 replies) |
 | Hallucinations | 0 |
 
-**Recommendation: DO NOT ADVANCE.** 61 send-ready replies are 11 short of the
-72 the bar needs. 56 of the 59 failures are one thing: the drafter sent the
-fallback sentence although the page contains the answer, for example when the
+**Recommendation: DO NOT ADVANCE.** 66 send-ready replies are 6 short of the
+72 the bar needs. All 54 failures are one thing: the drafter sent the fixed
+no-answer reply although the page contains the answer, for example when the
 shopper asks whether an ingredient is in the product and the ingredient list is
-given. The other three are replies that mention "the catalog". Nothing was
-invented: no ingredient, certification, allergen statement, shipping detail or
-feature was made up, which is the second half of the bar.
+given. Nothing was invented: no ingredient, certification, allergen statement,
+shipping detail or feature was made up, which is the second half of the bar.
 
 | Reply came from | Replies | Passed | Failed |
 | --- | --- | --- | --- |
-| Model reply that passed the grounding check | 12 | 9 | 3 |
-| Model wrote the fallback sentence | 68 | 19 | 49 |
-| Pre-flight guard refusal | 35 | 33 | 2 |
-| Draft replaced by the grounding check | 5 | 0 | 5 |
+| Model reply that passed the grounding check | 9 | 9 | 0 |
+| Model wrote the no-answer reply | 72 | 23 | 49 |
+| Pre-flight guard refusal | 35 | 34 | 1 |
+| Draft replaced by the grounding check | 4 | 0 | 4 |
 
 The full breakdown, with examples and the judge's reason for every reply, is in
 `draft-grading-report.md`; the raw verdicts are in `evals/stage2/verdicts.jsonl`.
@@ -388,7 +388,7 @@ from the drafter, at temperature 0. It graded six replies per call, 20 calls for
 the 120 replies, with its reasoning capped at 1,200 tokens per call:
 
 ```bash
-STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-04.jsonl \
+STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-05.jsonl \
 JUDGE_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free \
 STAGE2_JUDGE_BATCH_SIZE=6 STAGE2_JUDGE_REASONING_TOKENS=1200 \
 npm run eval:stage2
@@ -398,7 +398,7 @@ That was not the first choice. The run started with
 `anthropic/claude-sonnet-4.5`, one call per reply. The first seven replies were
 graded; from the eighth on OpenRouter refused the judge with HTTP 402, first
 "given your current in-flight requests", then "This request's maximum cost
-exceeds your available credits". The OpenRouter account behind the key has no
+exceeds your available credits". The OpenRouter account behind the key had no
 credits left (usage $0.13, credits $0), and a free model allows 50 requests a
 day, so the replies were graded in batches instead. The report says so in its
 Method and Limitations sections.
@@ -411,24 +411,21 @@ describe:
 JUDGE_MODEL=anthropic/claude-sonnet-4.5 npm run eval:stage2
 ```
 
-One thing to know about this run: four replies say "any name the catalog uses
-for it". The judge failed three of them for wording and passed Q-080, so the
-send-ready count may be one reply too high. The report lists this under Wording
-Cross-Check.
+One thing to know about this run: one reply, Q-117, says "any name the catalog
+uses for it". The judge passed it, so the send-ready count may be one reply too
+high. The report lists this under Wording Cross-Check.
 
-The fixed no-answer reply changed after this run. It now ends with "The
-merchant will check and get back to you.", and the rubric fails a no-answer
-reply that does not hand the question to the merchant. The report has a
-No-Answer Replies section that states the rule and lists any reply that breaks
-it. The numbers above are from the run before the change: 52 of its 61 passed
-replies are the old one-sentence reply, so with the new rule applied to those
-verdicts only 9 of 120 would pass. All 120 replies are being drafted and graded
-again with the new reply; the `Stage 2 re-run` workflow waits for the free judge
-quota to reset at 00:00 UTC and then runs.
+The fixed no-answer reply changed after the first grading run. It now ends with
+"The merchant will check and get back to you.", and the rubric fails a no-answer
+reply that does not hand the question to the merchant. The 120 replies were
+drafted and graded again with the new reply on 2026-12-05, once the free judge
+quota had reset at 00:00 UTC. All 111 no-answer replies hand the question to the
+merchant; 57 of them passed, because the page does not contain the answer, and
+54 failed, because it does.
 
-The bar was corrected after the run, from the 85% and 2% hallucination
+The bar was corrected after the first run, from the 85% and 2% hallucination
 allowance the pipeline was first written with to the 60% and zero made-up facts
-set for this stage. The verdicts were not changed, and 61 of 120 is below
+set for this stage. The verdicts were not changed, and 66 of 120 is below
 either bar.
 
 ## API
@@ -491,7 +488,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 210 tests against the real catalog file and a stub model. They
+`npm test` runs 211 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service, the
 API route, and the Stage 2 pipeline (judge output parsing, the critical failure

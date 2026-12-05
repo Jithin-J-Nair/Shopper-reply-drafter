@@ -123,7 +123,7 @@ describe("summarize", () => {
       ["poor_wording", 1],
     ]);
     expect(summary.categories[0]?.bySource).toEqual([
-      { source: "model_fallback", label: "Model wrote the fallback sentence", count: 2 },
+      { source: "model_fallback", label: "Model wrote the no-answer reply", count: 2 },
     ]);
     expect(summary.commonCauses).toHaveLength(2);
   });
