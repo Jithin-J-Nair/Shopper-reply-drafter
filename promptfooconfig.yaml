@@ -1,0 +1,34 @@
+# Stage 2: grade every reply the drafter produces for the 120 inbox questions.
+#
+#   npm run eval:stage2          run this evaluation and write the report
+#   npx promptfoo eval           run only the evaluation
+#
+# Provider: the Stage 1 drafter (scripts/stage2/promptfoo-provider.mjs).
+# Assertion: the judge model (scripts/stage2/promptfoo-assert.mjs), which
+# scores groundedness, accuracy and merchant readiness and fails any reply
+# that hallucinates.
+#
+# Environment:
+#   OPENROUTER_API_KEY    key for the drafter
+#   JUDGE_MODEL_API_KEY   key for the judge (falls back to OPENROUTER_API_KEY)
+#   JUDGE_MODEL           judge model id (default: first available candidate)
+#   STAGE2_DRAFTS_FILE    JSONL from `npm run eval`; grades that run instead of
+#                         calling the drafter again
+description: Stage 2 - send-readiness grading of shopper reply drafts
+
+prompts:
+  - "{{question_text}}"
+
+providers:
+  - id: file://scripts/stage2/promptfoo-provider.mjs
+    label: shopper-reply-drafter
+
+defaultTest:
+  assert:
+    - type: javascript
+      value: file://scripts/stage2/promptfoo-assert.mjs
+      metric: send_ready
+
+tests: file://scripts/stage2/promptfoo-tests.mjs
+
+outputPath: evals/stage2/promptfoo-results.json

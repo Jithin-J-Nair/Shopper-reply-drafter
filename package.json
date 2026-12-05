@@ -13,7 +13,9 @@
     "test:watch": "vitest",
     "analyze:data": "tsx scripts/analyze-data.ts",
     "eval:dry": "tsx scripts/run-eval.ts --dry-run",
-    "eval": "tsx scripts/run-eval.ts"
+    "eval": "tsx scripts/run-eval.ts",
+    "eval:stage2": "tsx scripts/stage2/run.ts",
+    "eval:stage2:report": "tsx scripts/stage2/run.ts --from-results"
   },
   "dependencies": {
     "@openrouter/ai-sdk-provider": "^3.1.0",
@@ -31,6 +33,7 @@
     "eslint": "^10.16.0",
     "eslint-config-next": "16.5.0",
     "postcss": "^8.5.34",
+    "promptfoo": "^0.127.0",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",

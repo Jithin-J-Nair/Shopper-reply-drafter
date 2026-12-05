@@ -36,3 +36,4 @@ next-env.d.ts
 
 # local evaluation output
 /evals/results/
+/evals/stage2/promptfoo-results.json

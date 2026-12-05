@@ -3,11 +3,16 @@ import { buildDraftPrompt, renderPrompt } from "@/lib/prompt/build-prompt";
 import {
   PROMPT_APPENDIX,
   SYSTEM_PROMPT_TEMPLATE,
+  UNANSWERABLE_DEFERRAL,
+  UNANSWERABLE_OPENING,
   UNANSWERABLE_REPLY,
 } from "@/lib/prompt/template";
 import { serializeProductRecord } from "@/lib/catalog/product-format";
 import { retrieveEvidence } from "@/lib/retrieval/evidence";
 import { getIndex, getProduct, makeProduct } from "@/tests/helpers";
+
+/** The sentence for an unavailable answer in the project brief. */
+const BRIEF_REFUSAL = "I can't find that information in the product details provided.";
 
 /** The template from the project brief, written out independently. */
 const BRIEF_TEMPLATE = `You are a Shopify Inbox assistant helping merchants answer shopper questions.
@@ -41,15 +46,18 @@ Shopper Question:
 Draft Reply:`;
 
 describe("the prompt template", () => {
-  it("is the brief's template verbatim", () => {
-    expect(SYSTEM_PROMPT_TEMPLATE).toBe(BRIEF_TEMPLATE);
+  it("is the brief's template with the deferring reply in rule 4", () => {
+    expect(SYSTEM_PROMPT_TEMPLATE).toBe(
+      BRIEF_TEMPLATE.replace(`'${BRIEF_REFUSAL}'`, `'${UNANSWERABLE_REPLY}'`),
+    );
   });
 
-  it("keeps the refusal sentence literal inside the template", () => {
+  it("keeps the fixed reply literal inside the template", () => {
     expect(SYSTEM_PROMPT_TEMPLATE).toContain(`'${UNANSWERABLE_REPLY}'`);
     expect(UNANSWERABLE_REPLY).toBe(
-      "I can't find that information in the product details provided.",
+      "I can't find that information in the product details provided. The merchant will check and get back to you.",
     );
+    expect(UNANSWERABLE_REPLY).toBe(`${UNANSWERABLE_OPENING} ${UNANSWERABLE_DEFERRAL}`);
   });
 });
 
@@ -114,7 +122,9 @@ describe("buildDraftPrompt", () => {
     expect(withNotes.includesAppendix).toBe(true);
     expect(withoutNotes.system).not.toContain(PROMPT_APPENDIX);
     expect(withoutNotes.includesAppendix).toBe(false);
-    expect(withoutNotes.system).toBe(BRIEF_TEMPLATE.slice(0, BRIEF_TEMPLATE.indexOf("Product Information:")).trimEnd());
+    expect(withoutNotes.system).toBe(
+      SYSTEM_PROMPT_TEMPLATE.slice(0, SYSTEM_PROMPT_TEMPLATE.indexOf("Product Information:")).trimEnd(),
+    );
   });
 
   it("puts the retrieval notes inside the product data", async () => {

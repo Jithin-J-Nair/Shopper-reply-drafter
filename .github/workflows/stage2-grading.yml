@@ -1,0 +1,194 @@
+name: Stage 2 grading
+
+# Runs `npm run eval:stage2` on a GitHub runner: promptfoo runs the 120 inbox
+# questions and a judge model grades every reply. The job fails when the
+# report recommends DO NOT ADVANCE.
+#
+# The defaults are the configuration of the committed report: the Stage 1
+# replies are replayed and a free judge model grades six replies per call. Set
+# `drafts_file` to an empty string to draft the replies again, and
+# `judge_model` and `batch_size` to a paid model and 1 for one call per reply.
+#
+# The verdicts are also published, gzipped and base64-encoded, on check runs of
+# the commit, so a machine that cannot download workflow artifacts can still
+# read the result back through the API.
+on:
+  workflow_dispatch:
+    inputs:
+      judge_model:
+        description: Judge model id
+        required: false
+        type: string
+        default: nvidia/nemotron-3-ultra-550b-a55b:free
+      batch_size:
+        description: Replies per judge call
+        required: false
+        type: string
+        default: "6"
+      reasoning_tokens:
+        description: Cap on the judge's reasoning tokens (0 leaves it uncapped)
+        required: false
+        type: string
+        default: "1200"
+      drafts_file:
+        description: JSONL file of replies to replay; empty drafts them again
+        required: false
+        type: string
+        default: evals/stage2/replay/stage1-live-2026-12-05.jsonl
+  workflow_call:
+    inputs:
+      judge_model:
+        required: false
+        type: string
+        default: nvidia/nemotron-3-ultra-550b-a55b:free
+      batch_size:
+        required: false
+        type: string
+        default: "6"
+      reasoning_tokens:
+        required: false
+        type: string
+        default: "1200"
+      drafts_file:
+        required: false
+        type: string
+        default: evals/stage2/replay/stage1-live-2026-12-05.jsonl
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      JUDGE_MODEL: ${{ inputs.judge_model || 'nvidia/nemotron-3-ultra-550b-a55b:free' }}
+      STAGE2_JUDGE_BATCH_SIZE: ${{ inputs.batch_size || '6' }}
+      STAGE2_JUDGE_REASONING_TOKENS: ${{ inputs.reasoning_tokens || '1200' }}
+      STAGE2_DRAFTS_FILE: ${{ inputs.drafts_file || 'evals/stage2/replay/stage1-live-2026-12-05.jsonl' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Check the keys
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ] && [ -z "$JUDGE_MODEL_API_KEY" ]; then
+            echo "Neither OPENROUTER_API_KEY nor JUDGE_MODEL_API_KEY is set as a repository secret." >&2
+            exit 1
+          fi
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::warning title=Stage 2::OPENROUTER_API_KEY is not set, so the drafter cannot run."
+          fi
+          if [ -z "$JUDGE_MODEL_API_KEY" ]; then
+            echo "The judge will use OPENROUTER_API_KEY."
+          fi
+          echo "judge model: $JUDGE_MODEL, replies per judge call: $STAGE2_JUDGE_BATCH_SIZE, drafts: ${STAGE2_DRAFTS_FILE:-drafted live}"
+
+      - name: Grade every reply
+        id: grade
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
+          STAGE2_JUDGE_MAX_OUTPUT_TOKENS: "3000"
+          STAGE2_JUDGE_MIN_INTERVAL_MS: "4000"
+        run: |
+          set +e
+          mkdir -p evals/stage2
+          npm run eval:stage2 > evals/stage2/run.log 2>&1
+          code=$?
+          cat evals/stage2/run.log
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "eval:stage2 exit code: $code"
+
+      - name: Publish the verdicts
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set +e
+          fail() { echo "::error title=Stage 2::$1"; exit 1; }
+
+          if [ ! -f evals/stage2/verdicts.jsonl ]; then
+            tail -n 15 evals/stage2/run.log 2>/dev/null | while IFS= read -r line; do
+              echo "::error title=Stage 2 log::${line:0:900}"
+            done
+            fail "The run produced no verdicts file."
+          fi
+
+          {
+            echo "run: $GITHUB_RUN_ID"
+            echo "eval:stage2 exit code: ${{ steps.grade.outputs.exit_code }}"
+            echo "verdicts: $(wc -l < evals/stage2/verdicts.jsonl) lines, sha256 $(sha256sum evals/stage2/verdicts.jsonl | cut -d' ' -f1)"
+            echo "promptfoo: $(npx promptfoo --version 2>/dev/null)"
+            echo
+            [ -f draft-grading-report.md ] && sed -n '1,30p' draft-grading-report.md
+          } | head -c 20000 > /tmp/summary.txt
+          cat /tmp/summary.txt
+
+          gzip -9 -c evals/stage2/verdicts.jsonl | base64 -w0 > /tmp/text.txt
+          total=$(wc -c < /tmp/text.txt)
+          rm -f /tmp/chunk-*
+          split -b 48000 -d -a 2 /tmp/text.txt /tmp/chunk-
+          count=$(ls /tmp/chunk-* | wc -l)
+          echo "payload: $total base64 characters in $count chunk(s)"
+
+          index=0
+          for chunk in /tmp/chunk-*; do
+            index=$((index + 1))
+            jq -n --rawfile summary /tmp/summary.txt --rawfile text "$chunk" \
+              --arg name "Stage 2 verdicts $index/$count" \
+              '{name: $name, head_sha: env.SHA, status: "completed", conclusion: "neutral", output: {title: $name, summary: $summary, text: $text}}' \
+              > /tmp/payload.json
+            CREATED=$(gh api --method POST "repos/$REPO/check-runs" --input /tmp/payload.json --jq '.id' 2>&1) \
+              || fail "check run create failed for chunk $index: $CREATED"
+            echo "chunk $index/$count: check run $CREATED"
+          done
+
+      - name: Write the job summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f draft-grading-report.md ]; then
+            cat draft-grading-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Stage 2 produced no report." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage2-grading
+          path: |
+            draft-grading-report.md
+            evals/stage2/verdicts.jsonl
+            evals/stage2/promptfoo-results.json
+            evals/stage2/run.log
+          if-no-files-found: warn
+
+      - name: Apply the recommendation
+        if: always()
+        shell: bash
+        env:
+          CODE: ${{ steps.grade.outputs.exit_code }}
+        run: |
+          case "$CODE" in
+            0) echo "Stage 2 recommends PASS TO PILOT." ;;
+            1) echo "::error title=Stage 2::The report recommends DO NOT ADVANCE."; exit 1 ;;
+            2) echo "::error title=Stage 2::The evaluation is incomplete: at least one reply was not graded."; exit 1 ;;
+            *) echo "::error title=Stage 2::The grading run failed before producing a report (exit $CODE)."; exit 1 ;;
+          esac
