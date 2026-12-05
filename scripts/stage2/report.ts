@@ -555,6 +555,9 @@ export function renderReport(
   const noDeferral = findMissingDeferral(verdicts);
   const passedWithoutDeferral = noDeferral.filter((finding) => finding.verdict === "PASS").length;
   const sendReadyWithRule = summary.passed - passedWithoutDeferral;
+  // Whether the judge was shown the reviewer's note. Verdicts from before the
+  // note was added do not say, so the Method describes the older inputs.
+  const notesShown = verdicts.some((verdict) => verdict.reviewer_note_shown === true);
 
   push(
     "**Stage 2: draft grading report**",
@@ -716,7 +719,9 @@ export function renderReport(
     "",
     "## Source Label Cross-Check",
     "",
-    "The inbox log's `answerable_from_page` label was written against an older catalog snapshot, so it is reported here but was never shown to the judge or used as ground truth.",
+    notesShown
+      ? "The inbox log's `answerable_from_page` label was written against an older catalog snapshot, so it is reported here but was never shown to the judge. The judge is shown the reviewer's `expected_answer_note`, so this cross-check is no longer independent of the log's annotations."
+      : "The inbox log's `answerable_from_page` label was written against an older catalog snapshot, so it is reported here but was never shown to the judge or used as ground truth.",
     "",
     table(
       ["Inbox label", "Replies", "Passed", "Failed"],
@@ -803,7 +808,9 @@ export function renderReport(
         ? `The replies were replayed from \`${meta.replayFile}\` rather than drafted again.${meta.replayNote ? ` ${meta.replayNote}` : ""}`
         : "The replies were drafted in this run."
     }`,
-    "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question and the draft. It did not see `answerable_from_page` or `expected_answer_note`.",
+    notesShown
+      ? "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question, the draft and the reviewer's `expected_answer_note` for that question. It did not see `answerable_from_page`. The rubric tells it to use only the note printed with the reply it is grading, and that the product page data wins when the note and the page disagree."
+      : "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question and the draft. It did not see `answerable_from_page` or `expected_answer_note`.",
     `- **Judge.** \`${meta.judgeModel}\` at temperature 0, ${
       meta.judgeBatchSize && meta.judgeBatchSize > 1
         ? `${meta.judgeBatchSize} replies per call, each reply judged against its own product data`
@@ -822,6 +829,11 @@ export function renderReport(
     ...(meta.judgeBatchSize && meta.judgeBatchSize > 1
       ? [
           `- Several replies were judged in one call, because a free judge model allows only 50 requests a day. The judge is told to grade every reply against its own product data and not to compare replies, and a reply the batch answer leaves out is judged on its own. A judge that grades one reply per call may still differ on borderline replies.`,
+        ]
+      : []),
+    ...(notesShown
+      ? [
+          "- The judge is shown the reviewer's `expected_answer_note` for each question. Those notes come from the same older snapshot and can be wrong, for example when a note describes a different product than the one the question is about. The rubric tells the judge the product page data wins, but a judge that follows a wrong note would fail a correct reply.",
         ]
       : []),
     "- The judge sees one product page. It cannot check a statement about the catalog as a whole beyond the retrieval notes it is given.",

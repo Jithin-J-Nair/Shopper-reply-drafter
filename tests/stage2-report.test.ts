@@ -405,6 +405,28 @@ describe("findInternalWording", () => {
   });
 });
 
+describe("what the judge saw", () => {
+  it("says the judge was shown the reviewer's note when the verdicts say so", () => {
+    const verdicts = [
+      makeVerdict(1, { reviewer_note_shown: true }),
+      makeVerdict(2, { reviewer_note_shown: true }),
+    ];
+    const report = renderReport(summarize(verdicts, [makeCase(1), makeCase(2)]), verdicts, META);
+    expect(report).toContain("the draft and the reviewer's `expected_answer_note` for that question");
+    expect(report).toContain("use only the note printed with the reply it is grading");
+    expect(report).toContain("The judge is shown the reviewer's `expected_answer_note` for each question.");
+    expect(report).toContain("no longer independent of the log's annotations");
+  });
+
+  it("keeps the older wording for verdicts graded without the note", () => {
+    const verdicts = [makeVerdict(1), makeVerdict(2)];
+    const report = renderReport(summarize(verdicts, [makeCase(1), makeCase(2)]), verdicts, META);
+    expect(report).toContain("It did not see `answerable_from_page` or `expected_answer_note`.");
+    expect(report).not.toContain("The judge is shown the reviewer's `expected_answer_note` for each question.");
+    expect(report).toContain("never shown to the judge or used as ground truth");
+  });
+});
+
 describe("findMissingDeferral", () => {
   it("finds a no-answer reply that does not hand the question to the merchant", () => {
     const findings = findMissingDeferral([

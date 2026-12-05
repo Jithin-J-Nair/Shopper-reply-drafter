@@ -61,6 +61,13 @@ interface JudgedReply {
   verdict: NormalizedVerdict;
   model: string;
   latencyMs: number;
+  /** True when the judge's input carried the reviewer's note for the question. */
+  reviewerNoteShown: boolean;
+}
+
+/** True when the judge's input carries a reviewer note for the question. */
+function hasReviewerNote(input: JudgeInput): boolean {
+  return Boolean(input.reviewerNote?.trim());
 }
 
 type BatchEntry = { ok: true; value: JudgedReply } | { ok: false; error: string };
@@ -90,6 +97,7 @@ function toVerdict(
   verdict: NormalizedVerdict,
   model: string,
   latencyMs: number,
+  reviewerNoteShown: boolean,
 ): Stage2Verdict {
   return {
     question_id: outcome.question_id,
@@ -115,6 +123,7 @@ function toVerdict(
     judge_model: model,
     judge_latency_ms: latencyMs,
     graded: true,
+    reviewer_note_shown: reviewerNoteShown,
   };
 }
 
@@ -183,13 +192,15 @@ export function readJudgeReasoningTokens(env: Record<string, string | undefined>
   return Number.isInteger(value) && value > 0 ? value : 0;
 }
 
-async function judgeInputFor(testCase: Stage2Case, draft: string): Promise<JudgeInput> {
+/** Everything the judge is given for one reply. */
+export async function judgeInputFor(testCase: Stage2Case, draft: string): Promise<JudgeInput> {
   const [productData, catalog] = await Promise.all([buildProductData(testCase), loadCatalog()]);
   return {
     productData,
     question: testCase.question,
     draft,
     mismatchNote: mismatchNote(testCase, buildAliasIndex(catalog)),
+    reviewerNote: testCase.expectedAnswerNote,
   };
 }
 
@@ -198,8 +209,14 @@ async function judgeOne(
   draft: string,
   config: ReturnType<typeof readJudgeConfig>,
 ): Promise<JudgedReply> {
-  const judged = await judgeDraft(await judgeInputFor(testCase, draft), config);
-  return { verdict: judged.verdict, model: judged.model, latencyMs: judged.latencyMs };
+  const input = await judgeInputFor(testCase, draft);
+  const judged = await judgeDraft(input, config);
+  return {
+    verdict: judged.verdict,
+    model: judged.model,
+    latencyMs: judged.latencyMs,
+    reviewerNoteShown: hasReviewerNote(input),
+  };
 }
 
 function errorMessage(error: unknown): string {
@@ -227,14 +244,18 @@ async function judgeNextBatch(
     .filter((item) => !batchResults.has(item.questionId));
 
   const items: JudgeBatchItem[] = [];
-  const byId = new Map<string, { testCase: Stage2Case; draft: string }>();
+  const byId = new Map<string, { testCase: Stage2Case; draft: string; reviewerNoteShown: boolean }>();
   for (const member of members) {
     const memberOutcome =
       member.questionId === outcome.question_id ? outcome : await getDraftOutcome(member);
     if (memberOutcome.draft === null) continue;
     const input = await judgeInputFor(member, memberOutcome.draft);
     items.push({ id: member.questionId, input });
-    byId.set(member.questionId, { testCase: member, draft: memberOutcome.draft });
+    byId.set(member.questionId, {
+      testCase: member,
+      draft: memberOutcome.draft,
+      reviewerNoteShown: hasReviewerNote(input),
+    });
   }
 
   try {
@@ -242,7 +263,12 @@ async function judgeNextBatch(
     for (const [id, verdict] of judged.verdicts) {
       batchResults.set(id, {
         ok: true,
-        value: { verdict, model: judged.model, latencyMs: judged.latencyMs },
+        value: {
+          verdict,
+          model: judged.model,
+          latencyMs: judged.latencyMs,
+          reviewerNoteShown: byId.get(id)?.reviewerNoteShown ?? false,
+        },
       });
     }
   } catch (error) {
@@ -323,7 +349,7 @@ export async function gradeOutcome(outcome: DraftOutcome): Promise<PromptfooGrad
         ? await judgeWithBatch(testCase, outcome, config, batchSize)
         : await judgeOne(testCase, outcome.draft, config);
     return toGradingResult(
-      toVerdict(outcome, judged.verdict, judged.model, judged.latencyMs),
+      toVerdict(outcome, judged.verdict, judged.model, judged.latencyMs, judged.reviewerNoteShown),
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

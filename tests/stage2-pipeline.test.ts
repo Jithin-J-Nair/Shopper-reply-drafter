@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadStage2Cases, toPromptfooTest } from "@/scripts/stage2/dataset";
 import { draftOutcomeFromRecord, draftOutcomeFromResponse } from "@/scripts/stage2/drafter";
-import { buildProductData, mismatchNote, readJudgeBatchSize } from "@/scripts/stage2/grade";
+import { buildProductData, judgeInputFor, mismatchNote, readJudgeBatchSize } from "@/scripts/stage2/grade";
 import { UNANSWERABLE_REPLY } from "@/lib/prompt/template";
 import { getIndex, makeProduct } from "./helpers";
 import type { DraftResponse } from "@/types/draft";
@@ -89,6 +89,18 @@ describe("buildProductData", () => {
     expect(productData).toContain(`Ingredients: ${first.product.ingredientList}`);
     expect(productData).toContain("Allergen statement:");
     expect(productData).toContain("Relevant to the shopper's question");
+  });
+});
+
+describe("judgeInputFor", () => {
+  it("gives the judge the reviewer's note for the question", async () => {
+    const testCase = (await loadStage2Cases()).find((item) => item.expectedAnswerNote !== null);
+    expect(testCase).toBeDefined();
+    if (!testCase) return;
+    const input = await judgeInputFor(testCase, FALLBACK);
+    expect(input.reviewerNote).toBe(testCase.expectedAnswerNote);
+    expect(input.draft).toBe(FALLBACK);
+    expect(input.question).toBe(testCase.question);
   });
 });
 

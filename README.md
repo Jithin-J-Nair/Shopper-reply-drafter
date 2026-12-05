@@ -40,7 +40,7 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (211 tests, no network) |
+| `npm test` | Vitest suite (217 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
@@ -218,7 +218,8 @@ expected_answer_note`.
 
 `answerable_from_page` and `expected_answer_note` were written against a
 different catalog than this snapshot. They are kept as source labels and are
-never used to decide an answer.
+never used to decide an answer. The judge is shown `expected_answer_note` as a
+pointer to what the page should answer; the record stays the source of truth.
 
 - 53 questions name a product type that the referenced row is not (Q-002 asks
   about a "body butter" on `DSP-007`, which is a lip balm).
@@ -327,8 +328,10 @@ produces for the 120 inbox questions: could a merchant send it as it is?
 A second model judges each reply on groundedness, accuracy and merchant
 readiness. promptfoo runs the cases (`promptfooconfig.yaml`); its provider calls
 the drafter and its assertion calls the judge. The judge sees the same product
-data block the drafter was given, the shopper's question and the draft. It never
-sees the inbox labels.
+data block the drafter was given, the shopper's question, the draft and the
+reviewer's `expected_answer_note` for that question. It never sees the
+`answerable_from_page` label, and the rubric tells it that the product page data
+wins when the note and the page disagree.
 
 - Judge prompt: `scripts/stage2/rubric.ts`
 - Judge client and the critical failure rule: `scripts/stage2/judge.ts`
@@ -488,7 +491,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 211 tests against the real catalog file and a stub model. They
+`npm test` runs 217 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service, the
 API route, and the Stage 2 pipeline (judge output parsing, the critical failure
