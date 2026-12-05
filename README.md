@@ -46,6 +46,8 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
 | `npm run eval:stage2` | Stage 2: runs promptfoo over the 120 inbox questions, has a judge model grade every reply and writes `draft-grading-report.md` |
 | `npm run eval:stage2:report` | Rebuilds the report from the last promptfoo results, or from `evals/stage2/verdicts.jsonl` with `-- --from-verdicts` |
+| `npm run pilot:flag` | Stage 3: creates the PostHog flag `reply_drafter_pilot` when it is missing and verifies it |
+| `npm run pilot` | Stage 3: replays the 120 inbox questions behind the flag, evaluates every reply, writes `logs/pilot-events.json` and `reports/pilot-summary.md` |
 
 ## Environment variables
 
@@ -59,6 +61,11 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `PREFLIGHT_GUARD` | no | `on` | `off` disables the pre-flight refusal |
 | `GROUNDING_CHECK` | no | `on` | `off` disables the post-generation check |
 | `PROMPT_APPENDIX` | no | `on` | `off` sends the brief's template with nothing appended |
+| `POSTHOG_PROJECT_KEY` | for the pilot | none | PostHog project token (`phc_...`): flag evaluation and event capture |
+| `POSTHOG_API_KEY` | no | none | PostHog personal API key (`phx_...`): creates the flag when it is missing |
+| `PILOT_STORE_ID` | for the pilot | none | The development store the flag has to be enabled for |
+| `POSTHOG_HOST` | no | `https://us.i.posthog.com` | PostHog instance |
+| `POSTHOG_PROJECT_ID` | no | discovered | Needed only when the personal API key can reach several projects |
 
 The three toggles exist so evaluations can measure the raw model against the
 guarded pipeline.
@@ -472,6 +479,31 @@ allowance the pipeline was first written with to the 60% and zero made-up facts
 set for this stage. The verdicts were not changed, and 62 of 120 is below
 either bar.
 
+## Stage 3: the reply drafter pilot
+
+`npm run pilot` replays the 120 inbox questions through the drafter behind the
+PostHog feature flag `reply_drafter_pilot`: load the question, retrieve the
+product page data, generate the draft reply, run the evaluation (the Stage 2
+judge) and log the result. The flag is checked before the run and before every
+question, and the check fails closed, so the drafter runs only while PostHog
+says the flag is enabled for the development store.
+
+- `logs/pilot-events.json` holds one record per question: `timestamp`,
+  `question_id`, `product_id`, `shopper_question`, `generated_reply`,
+  `groundedness_result`, `accuracy_result`, `merchant_ready_result`,
+  `final_verdict`, and the evidence behind them.
+- `reports/pilot-summary.md` holds Total Questions, Total Drafts Generated,
+  Passed, Failed, Send Ready %, Hallucination Count and Most Common Failure
+  Reasons.
+- PostHog receives `reply_draft_generated`, `reply_draft_passed`,
+  `reply_draft_failed`, `hallucination_detected` and `pilot_run_completed`.
+
+`docs/pilot-setup.md` has the setup: the flag, the secrets, the run and the
+troubleshooting. The `Reply drafter pilot` workflow
+(`.github/workflows/pilot.yml`) runs the pilot on a GitHub runner and commits
+the log and the summary to the branch. No pilot run has been recorded in this
+repository yet.
+
 ## API
 
 `POST /api/draft`
@@ -519,8 +551,19 @@ scripts/
   analyze-data.ts, run-eval.ts
   stage2/                 judge prompt, judge client, drafter provider,
                           report builder, promptfoo glue
+pilot/
+  runPilot.ts             Stage 3 runner: flag gate, replay, evaluation, logging
+  setupFlag.ts            creates the flag when it is missing and verifies it
+  evaluate.ts, summary.ts, types.ts
+posthog/
+  feature-flags.ts        the flag check (fails closed) and flag management
+  events.ts               capture v1, with the legacy endpoint as a fallback
+lib/secrets.ts            key redaction for logs, reports and events
 promptfooconfig.yaml      Stage 2 evaluation (120 inbox questions)
 draft-grading-report.md   Stage 2 report, written by `npm run eval:stage2`
+logs/pilot-events.json    Stage 3 event log, written by `npm run pilot`
+reports/pilot-summary.md  Stage 3 summary, written by `npm run pilot`
+docs/pilot-setup.md       Stage 3 setup and troubleshooting
 evals/stage2/
   verdicts.jsonl          one judge verdict per question
   replay/                 the live Stage 1 replies the report grades
@@ -532,11 +575,13 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 228 tests against the real catalog file and a stub model. They
+`npm test` runs 313 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service, the
-API route, and the Stage 2 pipeline (judge output parsing, the critical failure
-rule, the report numbers and the pass bar).
+API route, the Stage 2 pipeline (judge output parsing, the critical failure
+rule, the report numbers and the pass bar) and the Stage 3 pilot (the flag gate
+and its fail-closed behaviour, event capture, the event log, the summary and the
+rule that no key is in a tracked file or a log).
 
 ## Limitations
 

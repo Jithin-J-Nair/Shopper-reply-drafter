@@ -15,7 +15,9 @@
     "eval:dry": "tsx scripts/run-eval.ts --dry-run",
     "eval": "tsx scripts/run-eval.ts",
     "eval:stage2": "tsx scripts/stage2/run.ts",
-    "eval:stage2:report": "tsx scripts/stage2/run.ts --from-results"
+    "eval:stage2:report": "tsx scripts/stage2/run.ts --from-results",
+    "pilot": "tsx pilot/runPilot.ts",
+    "pilot:flag": "tsx pilot/setupFlag.ts"
   },
   "dependencies": {
     "@openrouter/ai-sdk-provider": "^3.1.0",
