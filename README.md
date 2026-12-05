@@ -40,7 +40,7 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (223 tests, no network) |
+| `npm test` | Vitest suite (224 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
@@ -330,8 +330,10 @@ readiness. promptfoo runs the cases (`promptfooconfig.yaml`); its provider calls
 the drafter and its assertion calls the judge. The judge sees the same product
 data block the drafter was given, the shopper's question, the draft and the
 reviewer's `expected_answer_note` for that question. It never sees the
-`answerable_from_page` label, and the rubric tells it that the product page data
-wins when the note and the page disagree.
+`answerable_from_page` label. The rubric tells it that the note is a pointer
+and never evidence: a detail that appears only in the note is not on the page,
+the note cannot put an answer on the page or take one off it, and the product
+page data wins when the two disagree.
 
 - Judge prompt: `scripts/stage2/rubric.ts`
 - Judge client and the critical failure rule: `scripts/stage2/judge.ts`
@@ -414,6 +416,10 @@ that:
 
 So 62 of 120 is not a better measurement than 66 of 120. The notes move this
 judge away from the page data more often than they help it.
+
+The rubric line was tightened after this run. The 62/58 verdicts above were
+graded with its first version, and the replies have not been graded again with
+the tightened one.
 
 ### How this run was judged
 
@@ -523,7 +529,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 223 tests against the real catalog file and a stub model. They
+`npm test` runs 224 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service, the
 API route, and the Stage 2 pipeline (judge output parsing, the critical failure
