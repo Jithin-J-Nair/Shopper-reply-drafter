@@ -1,0 +1,63 @@
+name: Stage 2 probe
+
+# One-off: grades a few question ids with the rubric on the branch and
+# publishes the verdicts on a check run. Started by pushing the trigger file.
+on:
+  push:
+    paths:
+      - .github/stage2-probe.trigger
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      JUDGE_MODEL: nvidia/nemotron-3-ultra-550b-a55b:free
+      STAGE2_JUDGE_BATCH_SIZE: "6"
+      STAGE2_JUDGE_REASONING_TOKENS: "1200"
+      STAGE2_JUDGE_MAX_OUTPUT_TOKENS: "3000"
+      STAGE2_JUDGE_MIN_INTERVAL_MS: "4000"
+      PROBE_IDS: "Q-004,Q-028,Q-034,Q-060,Q-068,Q-094,Q-096,Q-114,Q-120,Q-018,Q-086,Q-090"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Grade the probe questions
+        shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          JUDGE_MODEL_API_KEY: ${{ secrets.JUDGE_MODEL_API_KEY }}
+        run: |
+          set +e
+          npx tsx scripts/stage2/_probe.ts > /tmp/probe.json 2> /tmp/probe.err
+          echo "probe exit: $?"
+          head -c 2000 /tmp/probe.err
+          head -c 20000 /tmp/probe.json
+
+      - name: Publish the probe result
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set +e
+          if [ ! -s /tmp/probe.json ]; then
+            echo "::error title=Stage 2 probe::the probe wrote no result"
+            exit 1
+          fi
+          head -c 60000 /tmp/probe.json > /tmp/summary.txt
+          jq -n --rawfile summary /tmp/summary.txt --arg name "Stage 2 probe result" \
+            '{name: $name, head_sha: env.SHA, status: "completed", conclusion: "neutral", output: {title: $name, summary: $summary}}' \
+            > /tmp/payload.json
+          gh api --method POST "repos/$REPO/check-runs" --input /tmp/payload.json --jq '.id'
