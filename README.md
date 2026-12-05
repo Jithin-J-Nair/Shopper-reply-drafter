@@ -356,19 +356,20 @@ the file of replies to replay.
 
 ### Result
 
-The 120 replies of the live Stage 1 run of 2026-12-05 were graded on 2026-12-05.
-Every reply was graded; none was left ungraded.
+The 120 replies of the live Stage 1 run of 2026-12-05 were graded again on
+2026-12-05, this time with the reviewer's `expected_answer_note` shown to the
+judge. Every reply was graded; none was left ungraded.
 
 | Measure | Value |
 | --- | --- |
 | Total replies evaluated | 120 |
-| Total passed | 66 |
-| Total failed | 54 |
-| Send-ready | 55% (the bar is 60%, 72 replies) |
+| Total passed | 62 |
+| Total failed | 58 |
+| Send-ready | 51.7% (the bar is 60%, 72 replies) |
 | Hallucinations | 0 |
 
-**Recommendation: DO NOT ADVANCE.** 66 send-ready replies are 6 short of the
-72 the bar needs. All 54 failures are one thing: the drafter sent the fixed
+**Recommendation: DO NOT ADVANCE.** 62 send-ready replies are 10 short of the
+72 the bar needs. All 58 failures are one thing: the drafter sent the fixed
 no-answer reply although the page contains the answer, for example when the
 shopper asks whether an ingredient is in the product and the ingredient list is
 given. Nothing was invented: no ingredient, certification, allergen statement,
@@ -377,18 +378,49 @@ shipping detail or feature was made up, which is the second half of the bar.
 | Reply came from | Replies | Passed | Failed |
 | --- | --- | --- | --- |
 | Model reply that passed the grounding check | 9 | 9 | 0 |
-| Model wrote the no-answer reply | 72 | 23 | 49 |
-| Pre-flight guard refusal | 35 | 34 | 1 |
+| Model wrote the no-answer reply | 72 | 20 | 52 |
+| Pre-flight guard refusal | 35 | 33 | 2 |
 | Draft replaced by the grounding check | 4 | 0 | 4 |
 
-The full breakdown, with examples and the judge's reason for every reply, is in
-`draft-grading-report.md`; the raw verdicts are in `evals/stage2/verdicts.jsonl`.
+`draft-grading-report.md` has the full breakdown, with examples and the judge's
+reason for every reply, and a Per-Question Results table with one row per
+`question_id` (120 rows). The raw verdicts are in `evals/stage2/verdicts.jsonl`.
+
+### What the reviewer's notes changed
+
+The same 120 replies, graded by the same judge without the notes, came out 66
+passed and 54 failed. Showing the judge the notes changed 24 verdicts: 14
+replies that passed now fail, and 10 that failed now pass.
+
+The rubric tells the judge that the note is a pointer, not a fact, and that the
+product page data wins when the two disagree. This judge does not always do
+that:
+
+- In at least nine of the 14 new failures the verdict rests on the note's claim
+  that the page has the size, price or statement the shopper asked about, which
+  it does not. Q-096: the judge wrote "Allergen statement notes facility handles
+  tree nuts"; DSP-002's allergen statement reads "Contains menthol and camphor.
+  Patch test before first use." Q-120: the judge wrote "Product page includes
+  patch test instruction"; DSP-021's usage instructions do not mention a patch
+  test. Q-114: the note gives a price of 42.00 for a 50 ml bottle; DSP-006 lists
+  30 g at 20.00.
+- Nine of the 10 new passes are ingredient or allergen questions the page
+  answers with its ingredient list: Q-006, Q-018, Q-020, Q-040, Q-042, Q-059,
+  Q-086, Q-088 and Q-090. The notes led the judge the other way on seven of
+  them. Only Q-063 is a pass the page supports: the note claimed patch-test
+  guidance that DSP-036 does not have.
+- Four changes agree with the page data: Q-012, Q-022 and Q-037 now fail because
+  the ingredient list answers the question, and Q-063 now passes.
+
+So 62 of 120 is not a better measurement than 66 of 120. The notes move this
+judge away from the page data more often than they help it.
 
 ### How this run was judged
 
 The judge was `nvidia/nemotron-3-ultra-550b-a55b:free`, a different model family
-from the drafter, at temperature 0. It graded six replies per call, 20 calls for
-the 120 replies, with its reasoning capped at 1,200 tokens per call:
+from the drafter, at temperature 0. It was shown the reviewer's
+`expected_answer_note` for each question. It graded six replies per call, 20
+calls for the 120 replies, with its reasoning capped at 1,200 tokens per call:
 
 ```bash
 STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-05.jsonl \
@@ -423,12 +455,12 @@ The fixed no-answer reply changed after the first grading run. It now ends with
 reply that does not hand the question to the merchant. The 120 replies were
 drafted and graded again with the new reply on 2026-12-05, once the free judge
 quota had reset at 00:00 UTC. All 111 no-answer replies hand the question to the
-merchant; 57 of them passed, because the page does not contain the answer, and
-54 failed, because it does.
+merchant; 53 of them passed, because the page does not contain the answer, and
+58 failed, because it does.
 
 The bar was corrected after the first run, from the 85% and 2% hallucination
 allowance the pipeline was first written with to the 60% and zero made-up facts
-set for this stage. The verdicts were not changed, and 66 of 120 is below
+set for this stage. The verdicts were not changed, and 62 of 120 is below
 either bar.
 
 ## API
