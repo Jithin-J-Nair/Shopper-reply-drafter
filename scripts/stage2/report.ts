@@ -614,6 +614,16 @@ export function renderReport(
   // note was added do not say, so the Method describes the older inputs.
   const notesShown = verdicts.some((verdict) => verdict.reviewer_note_shown === true);
   const notesShownCount = verdicts.filter((verdict) => verdict.reviewer_note_shown === true).length;
+  // Whether the judge was shown the reviewer's pointer (the parts of the page
+  // the note names) instead of the note's text.
+  const partsShown = verdicts.some((verdict) => Array.isArray(verdict.reviewer_note_parts));
+  const noteNoun = partsShown ? "pointer" : "note";
+  const noteSentence =
+    notesShownCount === verdicts.length
+      ? `The judge was shown the reviewer's ${noteNoun} for every reply.`
+      : notesShownCount === 0
+        ? `The judge was not shown the reviewer's ${noteNoun} in this run.`
+        : `The judge was shown the reviewer's ${noteNoun} for ${notesShownCount} of the ${verdicts.length} replies.`;
 
   // The per-question table promises one row per question_id, so two rows for
   // one id must not reach the report.
@@ -785,9 +795,11 @@ export function renderReport(
     "",
     "## Source Label Cross-Check",
     "",
-    notesShown
-      ? "The inbox log's `answerable_from_page` label was written against an older catalog snapshot, so it is reported here but was never shown to the judge. The judge is shown the reviewer's `expected_answer_note`, so this cross-check is no longer independent of the log's annotations."
-      : "The inbox log's `answerable_from_page` label was written against an older catalog snapshot, so it is reported here but was never shown to the judge or used as ground truth.",
+    partsShown
+      ? "The inbox log's `answerable_from_page` label was written against an older catalog snapshot, so it is reported here but was never shown to the judge. The judge is shown which parts of the page the reviewer's `expected_answer_note` names. Those notes come from the same snapshot, so this cross-check is not independent of the log's annotations."
+      : notesShown
+        ? "The inbox log's `answerable_from_page` label was written against an older catalog snapshot, so it is reported here but was never shown to the judge. The judge is shown the reviewer's `expected_answer_note`, so this cross-check is no longer independent of the log's annotations."
+        : "The inbox log's `answerable_from_page` label was written against an older catalog snapshot, so it is reported here but was never shown to the judge or used as ground truth.",
     "",
     table(
       ["Inbox label", "Replies", "Passed", "Failed"],
@@ -869,13 +881,7 @@ export function renderReport(
   push(
     "## Per-Question Results",
     "",
-    `One row per question, in inbox order: ${verdicts.length} rows for ${distinctQuestionIds} question_ids. The draft is shortened to ${MAX_DRAFT_CELL} characters and the judge's reason to ${MAX_REASON_CELL}; \`evals/stage2/verdicts.jsonl\` has both in full. ${
-      notesShownCount === verdicts.length
-        ? "The judge was shown the reviewer's note for every reply."
-        : notesShownCount === 0
-          ? "The judge was not shown the reviewer's note in this run."
-          : `The judge was shown the reviewer's note for ${notesShownCount} of the ${verdicts.length} replies.`
-    }`,
+    `One row per question, in inbox order: ${verdicts.length} rows for ${distinctQuestionIds} question_ids. The draft is shortened to ${MAX_DRAFT_CELL} characters and the judge's reason to ${MAX_REASON_CELL}; \`evals/stage2/verdicts.jsonl\` has both in full. ${noteSentence}`,
     "",
     table(PER_QUESTION_HEADERS, verdicts.map(questionRow)),
     "",
@@ -889,9 +895,11 @@ export function renderReport(
         ? `The replies were replayed from \`${meta.replayFile}\` rather than drafted again.${meta.replayNote ? ` ${meta.replayNote}` : ""}`
         : "The replies were drafted in this run."
     }`,
-    notesShown
-      ? "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question, the draft and the reviewer's `expected_answer_note` for that question. It did not see `answerable_from_page`. The rubric tells it to use only the note printed with the reply it is grading, and that the product page data wins when the note and the page disagree."
-      : "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question and the draft. It did not see `answerable_from_page` or `expected_answer_note`.",
+    partsShown
+      ? "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question, the draft and the reviewer's pointer for that question: the parts of the product page the reviewer's `expected_answer_note` names, not the note's text. It did not see `answerable_from_page`. The rubric tells it to use only the pointer printed with the reply it is grading, and that the pointer cannot put an answer on the page or take one off it."
+      : notesShown
+        ? "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question, the draft and the reviewer's `expected_answer_note` for that question. It did not see `answerable_from_page`. The rubric tells it to use only the note printed with the reply it is grading, and that the product page data wins when the note and the page disagree."
+        : "- **What the judge saw.** The same product data block the drafter was given (the product's row from `data/catalog/product-pages.csv` plus the retrieval notes), the shopper's question and the draft. It did not see `answerable_from_page` or `expected_answer_note`.",
     `- **Judge.** \`${meta.judgeModel}\` at temperature 0, ${
       meta.judgeBatchSize && meta.judgeBatchSize > 1
         ? `${meta.judgeBatchSize} replies per call, each reply judged against its own product data`
@@ -912,11 +920,15 @@ export function renderReport(
           `- Several replies were judged in one call, because a free judge model allows only 50 requests a day. The judge is told to grade every reply against its own product data and not to compare replies, and a reply the batch answer leaves out is judged on its own. A judge that grades one reply per call may still differ on borderline replies.`,
         ]
       : []),
-    ...(notesShown
+    ...(partsShown
       ? [
-          "- The judge is shown the reviewer's `expected_answer_note` for each question. Those notes come from the same older snapshot and can be wrong, for example when a note describes a different product than the one the question is about. The rubric tells the judge the product page data wins, but a judge that follows a wrong note would fail a correct reply.",
+          "- The judge is shown the parts of the page the reviewer's `expected_answer_note` names, not the note's text. Those notes come from the same older snapshot, so the parts they name often do not hold the answer. The rubric tells the judge the pointer cannot put an answer on the page, but a judge that takes the pointer as a sign that the part answers the question would fail a correct reply.",
         ]
-      : []),
+      : notesShown
+        ? [
+            "- The judge is shown the reviewer's `expected_answer_note` for each question. Those notes come from the same older snapshot and can be wrong, for example when a note describes a different product than the one the question is about. The rubric tells the judge the product page data wins, but a judge that follows a wrong note would fail a correct reply.",
+          ]
+        : []),
     "- The judge sees one product page. It cannot check a statement about the catalog as a whole beyond the retrieval notes it is given.",
     "- The drafter's grounding check runs before the judge and replaces a draft with the fixed no-answer reply, so those replies are graded as that reply, not as what the model first wrote.",
     "",

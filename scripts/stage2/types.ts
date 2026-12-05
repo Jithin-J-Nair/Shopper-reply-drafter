@@ -128,4 +128,10 @@ export interface Stage2Verdict extends Omit<JudgeVerdict, "failure_category"> {
    * what the judge saw for the run it is describing.
    */
   reviewer_note_shown?: boolean;
+  /**
+   * The parts of the product page the judge was pointed at for this question,
+   * for example `["size", "price"]`. Present when the judge was shown the
+   * reviewer's pointer instead of the note's text.
+   */
+  reviewer_note_parts?: string[];
 }

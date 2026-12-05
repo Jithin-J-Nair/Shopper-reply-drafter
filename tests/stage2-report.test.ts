@@ -540,6 +540,21 @@ describe("what the judge saw", () => {
     expect(report).toContain("no longer independent of the log's annotations");
   });
 
+  it("describes the reviewer's pointer when the verdicts record the parts shown", () => {
+    const verdicts = [
+      makeVerdict(1, { reviewer_note_shown: true, reviewer_note_parts: ["size", "price"] }),
+      makeVerdict(2, { reviewer_note_shown: true, reviewer_note_parts: ["ingredient list"] }),
+    ];
+    const report = renderReport(summarize(verdicts, [makeCase(1), makeCase(2)]), verdicts, META);
+    expect(report).toContain(
+      "the draft and the reviewer's pointer for that question: the parts of the product page the reviewer's `expected_answer_note` names, not the note's text",
+    );
+    expect(report).toContain("which parts of the page the reviewer's `expected_answer_note` names");
+    expect(report).toContain("not the note's text. Those notes come from the same older snapshot");
+    expect(report).toContain("The judge was shown the reviewer's pointer for every reply.");
+    expect(report).not.toContain("The judge is shown the reviewer's `expected_answer_note` for each question.");
+  });
+
   it("keeps the older wording for verdicts graded without the note", () => {
     const verdicts = [makeVerdict(1), makeVerdict(2)];
     const report = renderReport(summarize(verdicts, [makeCase(1), makeCase(2)]), verdicts, META);

@@ -256,6 +256,7 @@ describe("judge prompt", () => {
     expect(JUDGE_SYSTEM_PROMPT).toContain(
       "The note cannot put an answer on the page and it cannot take one off the page",
     );
+    expect(JUDGE_SYSTEM_PROMPT).toContain("It says where to look, not what is there");
     expect(JUDGE_SYSTEM_PROMPT).toContain(
       "The REVIEWER NOTE is not evidence: a fact that appears only in the note is not on the page.",
     );
