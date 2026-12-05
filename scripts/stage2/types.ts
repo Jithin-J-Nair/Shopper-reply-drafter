@@ -102,6 +102,8 @@ export interface Stage2Verdict extends Omit<JudgeVerdict, "failure_category"> {
   question_id: string;
   product_id: string;
   question: string;
+  /** The inbox log's `question_category`. Filled in when the verdicts are completed against the inbox. */
+  question_category?: QuestionCategory | null;
   draft: string | null;
   draft_status: string;
   draft_source: DraftSource;

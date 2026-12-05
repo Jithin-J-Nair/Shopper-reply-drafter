@@ -40,7 +40,7 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (217 tests, no network) |
+| `npm test` | Vitest suite (223 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
@@ -335,7 +335,7 @@ wins when the note and the page disagree.
 
 - Judge prompt: `scripts/stage2/rubric.ts`
 - Judge client and the critical failure rule: `scripts/stage2/judge.ts`
-- Report: `draft-grading-report.md`, written by the run
+- Report: `draft-grading-report.md`, written by the run; its Per-Question Results table has one row per `question_id` (120 rows)
 - Raw verdicts: `evals/stage2/verdicts.jsonl`
 - Launch bar: 60% send-ready (72 of 120) and no made-up ingredient, certification, allergen statement, shipping detail or product feature
 
@@ -491,7 +491,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 217 tests against the real catalog file and a stub model. They
+`npm test` runs 223 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service, the
 API route, and the Stage 2 pipeline (judge output parsing, the critical failure

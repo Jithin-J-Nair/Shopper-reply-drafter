@@ -415,7 +415,11 @@ export function extractVerdicts(resultsFile: unknown): {
   return { verdicts, promptfoo: { rows: rows.length, successes, failures, errors } };
 }
 
-/** One verdict per case, in inbox order, with a placeholder for any case promptfoo missed. */
+/**
+ * One verdict per case, in inbox order, with a placeholder for any case
+ * promptfoo missed. Every row carries the inbox question's category, so the
+ * per-question table can show it.
+ */
 export function completeVerdicts(
   verdicts: readonly Stage2Verdict[],
   cases: readonly Stage2Case[],
@@ -424,11 +428,12 @@ export function completeVerdicts(
   for (const verdict of verdicts) {
     if (!byId.has(verdict.question_id)) byId.set(verdict.question_id, verdict);
   }
-  return cases.map(
-    (testCase) =>
+  return cases.map((testCase) => {
+    const verdict =
       byId.get(testCase.questionId) ??
-      missingVerdict(testCase.questionId, "promptfoo produced no result for this question."),
-  );
+      missingVerdict(testCase.questionId, "promptfoo produced no result for this question.");
+    return { ...verdict, question_category: verdict.question_category ?? testCase.category };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -484,6 +489,56 @@ const INTERNAL_TERMS = [
 
 /** Rows of the no-deferral table in the report. */
 const MAX_DEFERRAL_ROWS = 25;
+
+/** Compact source labels for the per-question table. */
+const SOURCE_SHORT_LABELS: Record<DraftSource, string> = {
+  model: "model reply",
+  model_fallback: "model no-answer",
+  preflight: "pre-flight refusal",
+  guard_replaced: "guard replaced",
+  error: "no reply",
+};
+
+/**
+ * Characters of the draft and of the judge's reason kept in the per-question
+ * table. The draft limit is long enough for the approved no-answer reply, so
+ * the most common reply is shown in full.
+ */
+const MAX_DRAFT_CELL = 120;
+const MAX_REASON_CELL = 160;
+
+const PER_QUESTION_HEADERS = [
+  "question_id",
+  "product_id",
+  "question_category",
+  "Reply from",
+  "Draft",
+  "Verdict",
+  "Groundedness",
+  "Accuracy",
+  "Merchant-ready",
+  "Made-up fact",
+  "Failure cause",
+  "Judge's reason",
+] as const;
+
+/** One table row for one graded reply. The caller guarantees one row per question_id. */
+function questionRow(verdict: Stage2Verdict): string[] {
+  return [
+    verdict.question_id,
+    verdict.product_id || "—",
+    verdict.question_category ?? "—",
+    SOURCE_SHORT_LABELS[verdict.draft_source],
+    verdict.draft === null ? "_no reply_" : cell(verdict.draft, MAX_DRAFT_CELL),
+    verdict.final_verdict,
+    verdict.groundedness,
+    verdict.accuracy,
+    verdict.merchant_ready,
+    verdict.hallucination ? "yes" : "no",
+    verdict.final_verdict === "PASS" ? "—" : CATEGORY_LABELS[verdict.failure_category ?? "other"],
+    cell(verdict.reason, MAX_REASON_CELL),
+  ];
+}
 
 export interface DeferralFinding {
   question_id: string;
@@ -558,6 +613,17 @@ export function renderReport(
   // Whether the judge was shown the reviewer's note. Verdicts from before the
   // note was added do not say, so the Method describes the older inputs.
   const notesShown = verdicts.some((verdict) => verdict.reviewer_note_shown === true);
+  const notesShownCount = verdicts.filter((verdict) => verdict.reviewer_note_shown === true).length;
+
+  // The per-question table promises one row per question_id, so two rows for
+  // one id must not reach the report.
+  const questionIds = verdicts.map((verdict) => verdict.question_id);
+  const distinctQuestionIds = new Set(questionIds).size;
+  if (distinctQuestionIds !== questionIds.length) {
+    throw new Error(
+      `The per-question table needs one row per question_id: ${questionIds.length} rows cover ${distinctQuestionIds} ids.`,
+    );
+  }
 
   push(
     "**Stage 2: draft grading report**",
@@ -798,6 +864,21 @@ export function renderReport(
           "Every reply that says the information is not in the product details also hands the question to the merchant.",
           "",
         ]),
+  );
+
+  push(
+    "## Per-Question Results",
+    "",
+    `One row per question, in inbox order: ${verdicts.length} rows for ${distinctQuestionIds} question_ids. The draft is shortened to ${MAX_DRAFT_CELL} characters and the judge's reason to ${MAX_REASON_CELL}; \`evals/stage2/verdicts.jsonl\` has both in full. ${
+      notesShownCount === verdicts.length
+        ? "The judge was shown the reviewer's note for every reply."
+        : notesShownCount === 0
+          ? "The judge was not shown the reviewer's note in this run."
+          : `The judge was shown the reviewer's note for ${notesShownCount} of the ${verdicts.length} replies.`
+    }`,
+    "",
+    table(PER_QUESTION_HEADERS, verdicts.map(questionRow)),
+    "",
   );
 
   push(

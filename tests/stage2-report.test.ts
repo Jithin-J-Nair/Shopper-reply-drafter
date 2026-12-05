@@ -355,13 +355,135 @@ describe("completeVerdicts", () => {
     const verdict = makeVerdict(1);
     const completed = completeVerdicts([verdict], [makeCase(1), makeCase(2)]);
     expect(completed).toHaveLength(2);
-    expect(completed[0]).toBe(verdict);
+    expect(completed[0]).toEqual({ ...verdict, question_category: "ingredient" });
     expect(completed[1]).toMatchObject({
       question_id: "Q-002",
       final_verdict: "FAIL",
       failure_category: "drafter_error",
       graded: false,
     });
+  });
+
+  it("gives every row the inbox question's category", () => {
+    const completed = completeVerdicts(
+      [makeVerdict(1, { question_category: "allergen" })],
+      [makeCase(1, { category: "allergen" }), makeCase(2, { category: "usage" })],
+    );
+    expect(completed.map((verdict) => verdict.question_category)).toEqual(["allergen", "usage"]);
+  });
+});
+
+describe("per-question results", () => {
+  /** The rows of the per-question table, as cells. */
+  function perQuestionRows(report: string): string[][] {
+    const lines = report.split("\n");
+    const start = lines.indexOf("## Per-Question Results");
+    expect(start).toBeGreaterThan(-1);
+    const rows: string[][] = [];
+    for (const line of lines.slice(start + 1)) {
+      if (!line.startsWith("|")) {
+        if (rows.length > 0) break;
+        continue;
+      }
+      rows.push(line.slice(1, -1).split(" | ").map((value) => value.trim()));
+    }
+    return rows.slice(2);
+  }
+
+  it("has one row per question_id for all 120 questions", () => {
+    const verdicts = build(66, 54);
+    const report = renderReport(summarize(verdicts, casesFor(verdicts)), verdicts, META);
+    const rows = perQuestionRows(report);
+    const ids = rows.map((row) => row[0]);
+
+    expect(report).toContain("120 rows for 120 question_ids");
+    expect(rows).toHaveLength(120);
+    expect(new Set(ids).size).toBe(120);
+    expect(ids).toEqual(verdicts.map((verdict) => verdict.question_id));
+  });
+
+  it("refuses to render two rows for one question_id", () => {
+    const verdicts = [...build(1, 1), makeVerdict(1)];
+    expect(() =>
+      renderReport(summarize(verdicts, casesFor(verdicts)), verdicts, META),
+    ).toThrow(/one row per question_id: 3 rows cover 2 ids/);
+  });
+
+  it("shows the verdict, the criteria, the failure cause and the shortened draft and reason", () => {
+    const verdicts = completeVerdicts(
+      [
+        makeVerdict(1, {
+          question_category: "ingredient",
+          draft: "Yes, it contains beeswax, listed as Cera Alba (Beeswax).",
+        }),
+        makeVerdict(2, {
+          draft: FALLBACK,
+          draft_source: "model_fallback",
+          groundedness: "FAIL",
+          accuracy: "FAIL",
+          merchant_ready: "PASS",
+          final_verdict: "FAIL",
+          judge_final_verdict: "FAIL",
+          failure_category: "missing_answer",
+          reason: "The page lists the ingredients, so it answers the question.",
+        }),
+      ],
+      [makeCase(1, { category: "ingredient" }), makeCase(2, { category: "allergen" })],
+    );
+    const rows = perQuestionRows(
+      renderReport(summarize(verdicts, [makeCase(1), makeCase(2)]), verdicts, META),
+    );
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual([
+      "Q-001",
+      "DSP-001",
+      "ingredient",
+      "model reply",
+      "Yes, it contains beeswax, listed as Cera Alba (Beeswax).",
+      "PASS",
+      "PASS",
+      "PASS",
+      "PASS",
+      "no",
+      "—",
+      "Supported by the ingredient list.",
+    ]);
+    expect(rows[1]).toEqual([
+      "Q-002",
+      "DSP-001",
+      "allergen",
+      "model no-answer",
+      FALLBACK,
+      "FAIL",
+      "FAIL",
+      "FAIL",
+      "PASS",
+      "no",
+      "Missing answer when the page has it",
+      "The page lists the ingredients, so it answers the question.",
+    ]);
+  });
+
+  it("shortens a long draft and reason and keeps the table on one line", () => {
+    const verdicts = [
+      makeVerdict(1, { draft: "A".repeat(200), reason: "B".repeat(300), question_category: "other" }),
+    ];
+    const row = perQuestionRows(renderReport(summarize(verdicts, [makeCase(1)]), verdicts, META))[0];
+    expect(row?.[4]).toBe(`${"A".repeat(119)}…`);
+    expect(row?.[11]).toBe(`${"B".repeat(159)}…`);
+  });
+
+  it("says whether the judge was shown the reviewer's note", () => {
+    const withNote = [makeVerdict(1, { reviewer_note_shown: true }), makeVerdict(2, { reviewer_note_shown: true })];
+    const withoutNote = [makeVerdict(1), makeVerdict(2)];
+    const mixed = [makeVerdict(1, { reviewer_note_shown: true }), makeVerdict(2)];
+    const render = (verdicts: Stage2Verdict[]): string =>
+      renderReport(summarize(verdicts, casesFor(verdicts)), verdicts, META);
+
+    expect(render(withNote)).toContain("The judge was shown the reviewer's note for every reply.");
+    expect(render(withoutNote)).toContain("The judge was not shown the reviewer's note in this run.");
+    expect(render(mixed)).toContain("The judge was shown the reviewer's note for 1 of the 2 replies.");
   });
 });
 
