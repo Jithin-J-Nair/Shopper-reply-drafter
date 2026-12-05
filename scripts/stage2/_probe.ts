@@ -12,6 +12,28 @@ import { judgeInputFor, readJudgeBatchSize } from "./grade";
 import { judgeBatch, readJudgeConfig, type JudgeBatchItem } from "./judge";
 import type { Stage2Verdict } from "./types";
 
+/** Page parts a note can name, and the words that name them. */
+const FIELD_WORDS = [
+  ["size", "size"],
+  ["price", "price"],
+  ["ingredient", "ingredient list"],
+  ["allergen", "allergen statement"],
+  ["usage", "usage instructions"],
+  ["description", "description"],
+] as const;
+
+/**
+ * The parts of the page the reviewer's note names, with none of its claims.
+ * With PROBE_POINTERS=1 the judge is given this instead of the note text.
+ */
+function pointerFor(note: string | null): string {
+  const text = (note ?? "").toLowerCase();
+  const fields = FIELD_WORDS.filter(([word]) => text.includes(word)).map(([, label]) => label);
+  return fields.length > 0
+    ? `The reviewer expected the answer in these parts of the page: ${fields.join(", ")}.`
+    : "The reviewer did not name a part of the page for this question.";
+}
+
 async function main(): Promise<void> {
   const ids = (process.env.PROBE_IDS ?? "")
     .split(",")
@@ -32,7 +54,9 @@ async function main(): Promise<void> {
   for (const testCase of cases) {
     const draft = drafts.get(testCase.questionId);
     if (draft === undefined) throw new Error(`No draft for ${testCase.questionId}.`);
-    items.push({ id: testCase.questionId, input: await judgeInputFor(testCase, draft) });
+    const input = await judgeInputFor(testCase, draft);
+    if (process.env.PROBE_POINTERS === "1") input.reviewerNote = pointerFor(testCase.expectedAnswerNote);
+    items.push({ id: testCase.questionId, input });
   }
   if (items.length !== ids.length) throw new Error(`Found ${items.length} of ${ids.length} ids.`);
 
@@ -68,7 +92,8 @@ async function main(): Promise<void> {
       }
     }
   }
-  process.stdout.write(`${JSON.stringify({ model, results }, null, 2)}\n`);
+  const notes = items.map((item) => ({ question_id: item.id, reviewer_note: item.input.reviewerNote ?? null }));
+  process.stdout.write(`${JSON.stringify({ model, notes, results }, null, 2)}\n`);
 }
 
 main().catch((error: unknown) => {
