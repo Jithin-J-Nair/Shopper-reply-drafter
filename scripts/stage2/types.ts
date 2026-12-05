@@ -22,7 +22,11 @@ export interface Stage2Case {
    * in the report and is never shown to the judge.
    */
   answerableFromPage: boolean;
-  /** Source note from the inbox log (`expected_answer_note`). Same caveat. */
+  /**
+   * Reviewer's note from the inbox log (`expected_answer_note`). It comes from
+   * the same older snapshot, so the judge is told to use it only as a pointer:
+   * the product page data wins when the two disagree.
+   */
   expectedAnswerNote: string | null;
   product: Product;
 }
@@ -98,6 +102,8 @@ export interface Stage2Verdict extends Omit<JudgeVerdict, "failure_category"> {
   question_id: string;
   product_id: string;
   question: string;
+  /** The inbox log's `question_category`. Filled in when the verdicts are completed against the inbox. */
+  question_category?: QuestionCategory | null;
   draft: string | null;
   draft_status: string;
   draft_source: DraftSource;
@@ -116,4 +122,16 @@ export interface Stage2Verdict extends Omit<JudgeVerdict, "failure_category"> {
   judge_latency_ms: number | null;
   /** False when no judge verdict could be obtained; the row is then a conservative FAIL. */
   graded: boolean;
+  /**
+   * True when the judge was shown the reviewer's note for this question.
+   * Absent on verdicts from before the note was added, so the report can say
+   * what the judge saw for the run it is describing.
+   */
+  reviewer_note_shown?: boolean;
+  /**
+   * The parts of the product page the judge was pointed at for this question,
+   * for example `["size", "price"]`. Present when the judge was shown the
+   * reviewer's pointer instead of the note's text.
+   */
+  reviewer_note_parts?: string[];
 }

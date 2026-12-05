@@ -40,7 +40,7 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (211 tests, no network) |
+| `npm test` | Vitest suite (228 tests, no network) |
 | `npm run analyze:data` | Dataset analysis printed to the terminal |
 | `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
 | `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
@@ -218,7 +218,8 @@ expected_answer_note`.
 
 `answerable_from_page` and `expected_answer_note` were written against a
 different catalog than this snapshot. They are kept as source labels and are
-never used to decide an answer.
+never used to decide an answer. The judge is shown `expected_answer_note` as a
+pointer to what the page should answer; the record stays the source of truth.
 
 - 53 questions name a product type that the referenced row is not (Q-002 asks
   about a "body butter" on `DSP-007`, which is a lip balm).
@@ -327,12 +328,16 @@ produces for the 120 inbox questions: could a merchant send it as it is?
 A second model judges each reply on groundedness, accuracy and merchant
 readiness. promptfoo runs the cases (`promptfooconfig.yaml`); its provider calls
 the drafter and its assertion calls the judge. The judge sees the same product
-data block the drafter was given, the shopper's question and the draft. It never
-sees the inbox labels.
+data block the drafter was given, the shopper's question, the draft and the
+reviewer's pointer for that question: the parts of the product page that the
+reviewer's `expected_answer_note` names, such as size and price, and never the
+note's text. It never sees the `answerable_from_page` label. The rubric tells
+it that the pointer cannot put an answer on the page or take one off it, and
+that the product page data decides.
 
 - Judge prompt: `scripts/stage2/rubric.ts`
 - Judge client and the critical failure rule: `scripts/stage2/judge.ts`
-- Report: `draft-grading-report.md`, written by the run
+- Report: `draft-grading-report.md`, written by the run; its Per-Question Results table has one row per `question_id` (120 rows)
 - Raw verdicts: `evals/stage2/verdicts.jsonl`
 - Launch bar: 60% send-ready (72 of 120) and no made-up ingredient, certification, allergen statement, shipping detail or product feature
 
@@ -353,19 +358,20 @@ the file of replies to replay.
 
 ### Result
 
-The 120 replies of the live Stage 1 run of 2026-12-05 were graded on 2026-12-05.
-Every reply was graded; none was left ungraded.
+The 120 replies of the live Stage 1 run of 2026-12-05 were graded again on
+2026-12-05, this time with the reviewer's `expected_answer_note` shown to the
+judge. Every reply was graded; none was left ungraded.
 
 | Measure | Value |
 | --- | --- |
 | Total replies evaluated | 120 |
-| Total passed | 66 |
-| Total failed | 54 |
-| Send-ready | 55% (the bar is 60%, 72 replies) |
+| Total passed | 62 |
+| Total failed | 58 |
+| Send-ready | 51.7% (the bar is 60%, 72 replies) |
 | Hallucinations | 0 |
 
-**Recommendation: DO NOT ADVANCE.** 66 send-ready replies are 6 short of the
-72 the bar needs. All 54 failures are one thing: the drafter sent the fixed
+**Recommendation: DO NOT ADVANCE.** 62 send-ready replies are 10 short of the
+72 the bar needs. All 58 failures are one thing: the drafter sent the fixed
 no-answer reply although the page contains the answer, for example when the
 shopper asks whether an ingredient is in the product and the ingredient list is
 given. Nothing was invented: no ingredient, certification, allergen statement,
@@ -374,18 +380,56 @@ shipping detail or feature was made up, which is the second half of the bar.
 | Reply came from | Replies | Passed | Failed |
 | --- | --- | --- | --- |
 | Model reply that passed the grounding check | 9 | 9 | 0 |
-| Model wrote the no-answer reply | 72 | 23 | 49 |
-| Pre-flight guard refusal | 35 | 34 | 1 |
+| Model wrote the no-answer reply | 72 | 20 | 52 |
+| Pre-flight guard refusal | 35 | 33 | 2 |
 | Draft replaced by the grounding check | 4 | 0 | 4 |
 
-The full breakdown, with examples and the judge's reason for every reply, is in
-`draft-grading-report.md`; the raw verdicts are in `evals/stage2/verdicts.jsonl`.
+`draft-grading-report.md` has the full breakdown, with examples and the judge's
+reason for every reply, and a Per-Question Results table with one row per
+`question_id` (120 rows). The raw verdicts are in `evals/stage2/verdicts.jsonl`.
+
+### What the reviewer's notes changed
+
+The same 120 replies, graded by the same judge without the notes, came out 66
+passed and 54 failed. Showing the judge the notes changed 24 verdicts: 14
+replies that passed now fail, and 10 that failed now pass.
+
+The rubric tells the judge that the note is a pointer, not a fact, and that the
+product page data wins when the two disagree. This judge does not always do
+that:
+
+- In at least nine of the 14 new failures the verdict rests on the note's claim
+  that the page has the size, price or statement the shopper asked about, which
+  it does not. Q-096: the judge wrote "Allergen statement notes facility handles
+  tree nuts"; DSP-002's allergen statement reads "Contains menthol and camphor.
+  Patch test before first use." Q-120: the judge wrote "Product page includes
+  patch test instruction"; DSP-021's usage instructions do not mention a patch
+  test. Q-114: the note gives a price of 42.00 for a 50 ml bottle; DSP-006 lists
+  30 g at 20.00.
+- Nine of the 10 new passes are ingredient or allergen questions the page
+  answers with its ingredient list: Q-006, Q-018, Q-020, Q-040, Q-042, Q-059,
+  Q-086, Q-088 and Q-090. The notes led the judge the other way on seven of
+  them. Only Q-063 is a pass the page supports: the note claimed patch-test
+  guidance that DSP-036 does not have.
+- Four changes agree with the page data: Q-012, Q-022 and Q-037 now fail because
+  the ingredient list answers the question, and Q-063 now passes.
+
+So 62 of 120 is not a better measurement than 66 of 120. The notes move this
+judge away from the page data more often than they help it.
+
+The rubric line was tightened after this run, and a probe on 12 of these
+questions then showed the judge still repeating a claim from the note as a
+page fact in 6 of them. The judge is now given only the parts of the page the
+note names, which removed every such claim on the same 12 questions. The 62/58
+verdicts above were graded with the first version of the line, and the replies
+have not been graded again with either version that followed.
 
 ### How this run was judged
 
 The judge was `nvidia/nemotron-3-ultra-550b-a55b:free`, a different model family
-from the drafter, at temperature 0. It graded six replies per call, 20 calls for
-the 120 replies, with its reasoning capped at 1,200 tokens per call:
+from the drafter, at temperature 0. It was shown the reviewer's
+`expected_answer_note` for each question. It graded six replies per call, 20
+calls for the 120 replies, with its reasoning capped at 1,200 tokens per call:
 
 ```bash
 STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-05.jsonl \
@@ -420,12 +464,12 @@ The fixed no-answer reply changed after the first grading run. It now ends with
 reply that does not hand the question to the merchant. The 120 replies were
 drafted and graded again with the new reply on 2026-12-05, once the free judge
 quota had reset at 00:00 UTC. All 111 no-answer replies hand the question to the
-merchant; 57 of them passed, because the page does not contain the answer, and
-54 failed, because it does.
+merchant; 53 of them passed, because the page does not contain the answer, and
+58 failed, because it does.
 
 The bar was corrected after the first run, from the 85% and 2% hallucination
 allowance the pipeline was first written with to the 60% and zero made-up facts
-set for this stage. The verdicts were not changed, and 66 of 120 is below
+set for this stage. The verdicts were not changed, and 62 of 120 is below
 either bar.
 
 ## API
@@ -488,7 +532,7 @@ replacing the snapshot only needs a server restart.
 
 ## Tests
 
-`npm test` runs 211 tests against the real catalog file and a stub model. They
+`npm test` runs 228 tests against the real catalog file and a stub model. They
 cover the CSV parser, catalog validation, alias resolution, product resolution,
 evidence selection, the prompt template, both guardrails, the draft service, the
 API route, and the Stage 2 pipeline (judge output parsing, the critical failure

@@ -57,10 +57,57 @@ export function mismatchNote(
   return `The shopper's wording mentions ${mismatch.mentionedTypes.map((type) => `"${type}"`).join(", ")}, but the page data is for a ${testCase.product.productType} (${testCase.product.title}). The question is about the product on this page.`;
 }
 
+/** The parts of the product page a note can name, and the words that name them. */
+const PAGE_PART_WORDS = [
+  ["size", "size"],
+  ["price", "price"],
+  ["ingredient", "ingredient list"],
+  ["allergen", "allergen statement"],
+  ["usage", "usage instructions"],
+  ["description", "description"],
+] as const;
+
+/** The parts of the product page the reviewer's note names, in page order. */
+export function pagePartsNamed(note: string | null | undefined): string[] {
+  const text = (note ?? "").toLowerCase();
+  return PAGE_PART_WORDS.filter(([word]) => text.includes(word)).map(([, part]) => part);
+}
+
+/**
+ * What the judge is shown of the reviewer's `expected_answer_note`: the parts
+ * of the page it names, with none of its claims.
+ *
+ * The notes were written against an older catalog snapshot, so a note's claim
+ * that the page has a size, a price or a statement is often false for the page
+ * the question is about. A judge shown the claim can repeat it as a page fact;
+ * a judge shown only where to look has nothing to repeat.
+ */
+export function reviewerPointer(note: string | null | undefined): string | null {
+  if (!note?.trim()) return null;
+  const parts = pagePartsNamed(note);
+  return parts.length > 0
+    ? `The reviewer expected the answer in these parts of the page: ${parts.join(", ")}.`
+    : "The reviewer did not name a part of the page for this question.";
+}
+
 interface JudgedReply {
   verdict: NormalizedVerdict;
   model: string;
   latencyMs: number;
+  /** True when the judge's input carried the reviewer's pointer for the question. */
+  reviewerNoteShown: boolean;
+  /** The parts of the page that pointer named. */
+  reviewerNoteParts: string[];
+}
+
+/** True when the judge's input carries a reviewer note for the question. */
+function hasReviewerNote(input: JudgeInput): boolean {
+  return Boolean(input.reviewerNote?.trim());
+}
+
+/** The page parts the judge's pointer named, as a plain array for the verdict. */
+function partsOf(input: JudgeInput): string[] {
+  return input.reviewerNoteParts ? [...input.reviewerNoteParts] : [];
 }
 
 type BatchEntry = { ok: true; value: JudgedReply } | { ok: false; error: string };
@@ -90,6 +137,8 @@ function toVerdict(
   verdict: NormalizedVerdict,
   model: string,
   latencyMs: number,
+  reviewerNoteShown: boolean,
+  reviewerNoteParts: string[],
 ): Stage2Verdict {
   return {
     question_id: outcome.question_id,
@@ -115,6 +164,8 @@ function toVerdict(
     judge_model: model,
     judge_latency_ms: latencyMs,
     graded: true,
+    reviewer_note_shown: reviewerNoteShown,
+    reviewer_note_parts: reviewerNoteParts,
   };
 }
 
@@ -183,13 +234,16 @@ export function readJudgeReasoningTokens(env: Record<string, string | undefined>
   return Number.isInteger(value) && value > 0 ? value : 0;
 }
 
-async function judgeInputFor(testCase: Stage2Case, draft: string): Promise<JudgeInput> {
+/** Everything the judge is given for one reply. */
+export async function judgeInputFor(testCase: Stage2Case, draft: string): Promise<JudgeInput> {
   const [productData, catalog] = await Promise.all([buildProductData(testCase), loadCatalog()]);
   return {
     productData,
     question: testCase.question,
     draft,
     mismatchNote: mismatchNote(testCase, buildAliasIndex(catalog)),
+    reviewerNote: reviewerPointer(testCase.expectedAnswerNote),
+    reviewerNoteParts: pagePartsNamed(testCase.expectedAnswerNote),
   };
 }
 
@@ -198,8 +252,15 @@ async function judgeOne(
   draft: string,
   config: ReturnType<typeof readJudgeConfig>,
 ): Promise<JudgedReply> {
-  const judged = await judgeDraft(await judgeInputFor(testCase, draft), config);
-  return { verdict: judged.verdict, model: judged.model, latencyMs: judged.latencyMs };
+  const input = await judgeInputFor(testCase, draft);
+  const judged = await judgeDraft(input, config);
+  return {
+    verdict: judged.verdict,
+    model: judged.model,
+    latencyMs: judged.latencyMs,
+    reviewerNoteShown: hasReviewerNote(input),
+    reviewerNoteParts: partsOf(input),
+  };
 }
 
 function errorMessage(error: unknown): string {
@@ -227,14 +288,22 @@ async function judgeNextBatch(
     .filter((item) => !batchResults.has(item.questionId));
 
   const items: JudgeBatchItem[] = [];
-  const byId = new Map<string, { testCase: Stage2Case; draft: string }>();
+  const byId = new Map<
+    string,
+    { testCase: Stage2Case; draft: string; reviewerNoteShown: boolean; reviewerNoteParts: string[] }
+  >();
   for (const member of members) {
     const memberOutcome =
       member.questionId === outcome.question_id ? outcome : await getDraftOutcome(member);
     if (memberOutcome.draft === null) continue;
     const input = await judgeInputFor(member, memberOutcome.draft);
     items.push({ id: member.questionId, input });
-    byId.set(member.questionId, { testCase: member, draft: memberOutcome.draft });
+    byId.set(member.questionId, {
+      testCase: member,
+      draft: memberOutcome.draft,
+      reviewerNoteShown: hasReviewerNote(input),
+      reviewerNoteParts: partsOf(input),
+    });
   }
 
   try {
@@ -242,7 +311,13 @@ async function judgeNextBatch(
     for (const [id, verdict] of judged.verdicts) {
       batchResults.set(id, {
         ok: true,
-        value: { verdict, model: judged.model, latencyMs: judged.latencyMs },
+        value: {
+          verdict,
+          model: judged.model,
+          latencyMs: judged.latencyMs,
+          reviewerNoteShown: byId.get(id)?.reviewerNoteShown ?? false,
+          reviewerNoteParts: byId.get(id)?.reviewerNoteParts ?? [],
+        },
       });
     }
   } catch (error) {
@@ -323,7 +398,14 @@ export async function gradeOutcome(outcome: DraftOutcome): Promise<PromptfooGrad
         ? await judgeWithBatch(testCase, outcome, config, batchSize)
         : await judgeOne(testCase, outcome.draft, config);
     return toGradingResult(
-      toVerdict(outcome, judged.verdict, judged.model, judged.latencyMs),
+      toVerdict(
+        outcome,
+        judged.verdict,
+        judged.model,
+        judged.latencyMs,
+        judged.reviewerNoteShown,
+        judged.reviewerNoteParts,
+      ),
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

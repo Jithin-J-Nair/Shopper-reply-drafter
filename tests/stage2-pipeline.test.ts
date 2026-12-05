@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { loadStage2Cases, toPromptfooTest } from "@/scripts/stage2/dataset";
 import { draftOutcomeFromRecord, draftOutcomeFromResponse } from "@/scripts/stage2/drafter";
-import { buildProductData, mismatchNote, readJudgeBatchSize } from "@/scripts/stage2/grade";
+import {
+  buildProductData,
+  judgeInputFor,
+  mismatchNote,
+  pagePartsNamed,
+  readJudgeBatchSize,
+  reviewerPointer,
+} from "@/scripts/stage2/grade";
 import { UNANSWERABLE_REPLY } from "@/lib/prompt/template";
 import { getIndex, makeProduct } from "./helpers";
 import type { DraftResponse } from "@/types/draft";
@@ -89,6 +96,57 @@ describe("buildProductData", () => {
     expect(productData).toContain(`Ingredients: ${first.product.ingredientList}`);
     expect(productData).toContain("Allergen statement:");
     expect(productData).toContain("Relevant to the shopper's question");
+  });
+});
+
+describe("pagePartsNamed", () => {
+  it("names the parts of the page a note refers to", () => {
+    expect(pagePartsNamed("Size field lists 30ml and price field shows current price.")).toEqual([
+      "size",
+      "price",
+    ]);
+    expect(pagePartsNamed("usage_instructions say face and body only")).toEqual(["usage instructions"]);
+    expect(
+      pagePartsNamed("Not in ingredient_list but no free-of claim in allergen_statement"),
+    ).toEqual(["ingredient list", "allergen statement"]);
+    expect(pagePartsNamed("Page is silent on pregnancy safety; merchant must check.")).toEqual([]);
+    expect(pagePartsNamed(null)).toEqual([]);
+  });
+});
+
+describe("reviewerPointer", () => {
+  it("gives the judge the parts of the page, not the note's claims", () => {
+    expect(
+      reviewerPointer("price field shows 42.00 for the 50ml size which is the one the shopper asked about"),
+    ).toBe("The reviewer expected the answer in these parts of the page: size, price.");
+    expect(reviewerPointer("Page does not show a restock date; cannot say when back in stock.")).toBe(
+      "The reviewer did not name a part of the page for this question.",
+    );
+    expect(reviewerPointer("   ")).toBeNull();
+    expect(reviewerPointer(null)).toBeNull();
+  });
+});
+
+describe("judgeInputFor", () => {
+  it("gives the judge the reviewer's pointer, never the note's text", async () => {
+    const testCase = (await loadStage2Cases()).find((item) => item.questionId === "Q-004");
+    expect(testCase).toBeDefined();
+    if (!testCase) return;
+    const input = await judgeInputFor(testCase, FALLBACK);
+    expect(input.reviewerNote).toBe(
+      "The reviewer expected the answer in these parts of the page: size, price.",
+    );
+    expect(input.reviewerNoteParts).toEqual(["size", "price"]);
+    expect(input.reviewerNote).not.toContain("30ml");
+    expect(input.draft).toBe(FALLBACK);
+    expect(input.question).toBe(testCase.question);
+  });
+
+  it("gives every inbox question a pointer", async () => {
+    const cases = await loadStage2Cases();
+    expect(cases.map((testCase) => reviewerPointer(testCase.expectedAnswerNote)).every((p) => p !== null)).toBe(true);
+    const named = cases.filter((testCase) => pagePartsNamed(testCase.expectedAnswerNote).length > 0);
+    expect(named.length).toBeGreaterThan(0);
   });
 });
 
