@@ -1,0 +1,39 @@
+name: Feature request
+description: A change to drafting behavior, the workbench, evaluation, or docs.
+title: "feat: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Open this issue, and wait until it is accepted or you have claimed it, before a non-trivial pull request. One focused change per pull request.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is hard or wrong today? Point at a file, a question id, or a row in draft-grading-report.md when you can.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What should the draft, the UI, or the report do after the change?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+    validations:
+      required: false
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraints
+      options:
+        - label: This can be done without a new dependency.
+          required: false
+        - label: I am willing to follow CONTRIBUTING.md, including maintainer review before merge.
+          required: true

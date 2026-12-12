@@ -1,0 +1,68 @@
+name: Bug report
+description: A defect in drafting, the workbench, the guards, or the evaluation.
+title: "fix: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. Security vulnerabilities belong in a private advisory (Report a vulnerability), not here.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What went wrong, in one or two sentences.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Workbench
+        - POST /api/draft
+        - Product resolution or evidence
+        - Pre-flight guard or grounding check
+        - Prompt
+        - Evaluation (Stage 1 or Stage 2)
+        - Docs or CI
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the question text, product id, and whether dry run was on. Do not paste API keys or personal data.
+      placeholder: |
+        1. npm run dev
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Status, draft text, and guard decision if you have them.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      description: Git commit, tag, or "main" plus the date you tried it.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Node version, browser, or a failing test name. Optional.
+    validations:
+      required: false
