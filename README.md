@@ -1,38 +1,65 @@
 # Shopper Reply Drafter
 
-Drafts merchant-ready replies to Shopify Inbox shopper questions using **only** the
-attached product catalog. If the answer is not in the product record, the draft is
-exactly:
+Drafts a reply a merchant can send to a Shopify Inbox question, using only the attached product catalog. When the record does not contain the answer, the draft is one fixed sentence that hands the question back to the merchant.
 
-```
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![TypeScript](https://img.shields.io/badge/language-TypeScript-3178C6)](package.json)
+[![Next.js](https://img.shields.io/badge/framework-Next.js-black)](package.json)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20.19.0-339933)](package.json)
+[![CI](https://github.com/Jithin-J-Nair/Shopper-reply-drafter/actions/workflows/ci.yml/badge.svg)](https://github.com/Jithin-J-Nair/Shopper-reply-drafter/actions/workflows/ci.yml)
+
+**Measured status (committed report, 2026-12-05).** 62 of 120 replies were send-ready (51.7%). The stage bar is 72 of 120 and no invented facts. [`draft-grading-report.md`](draft-grading-report.md) recommends **DO NOT ADVANCE**. No reply in that run invented an ingredient, certification, allergen statement, shipping detail, or product feature.
+
+## What it is
+
+A Next.js workbench and `POST /api/draft` endpoint. You paste a shopper question, optionally pick a product, and the app resolves the product, retrieves evidence from the catalog row, builds a prompt, and either returns a grounded draft or the fixed fallback.
+
+Product facts come from `data/catalog/product-pages.csv`. The inbox log in `data/inbox/shopper-questions.csv` is the evaluation set (120 questions). The app reads both files from disk at request time.
+
+The fixed reply, from `lib/prompt/template.ts`, is exactly:
+
+```text
 I can't find that information in the product details provided. The merchant will check and get back to you.
 ```
 
-The app is a Next.js App Router project in TypeScript. It uses the Vercel AI SDK
-with the OpenRouter provider for generation.
+## Why it matters
+
+A merchant reply that invents an ingredient, an allergen claim, a price, or a shipping policy is worse than no reply. This project keeps the model on the catalog record: a pre-flight guard refuses topics the record cannot answer, and a grounding check replaces any draft it cannot trace to that record. It does not rewrite a failed draft into something that sounds safer.
+
+## Key features
+
+- **Catalog-only answers.** The prompt forbids outside knowledge. Common names for ingredients come only from parenthetical names printed in the catalog, such as `Tocopherol (Vitamin E)`.
+- **Product resolution.** An explicit product id wins, then an id, handle, or full title in the question, then a keyword score over titles and product types. An unclear match returns `needs_product` and candidates.
+- **Evidence retrieval.** The full product record is always available to the model. Retrieval adds the fields that matter for the question and, for ingredient questions, which listed ingredient the shopper's wording refers to.
+- **Pre-flight guard.** Shipping, returns, stock, certification, pregnancy, children, shelf life, origin, and facility questions are refused with the fixed reply, and no model call, when the record is silent. Origin is always refused: no catalog field states where a product is made.
+- **Grounding check.** After generation, every word of the draft must trace to the record, to a catalog common name, to a generic reply word, or to the shopper's wording inside a negated sentence about the listing. A failed check is replaced with the fixed reply.
+- **Absence wording.** An ingredient that is not in the list is "not listed". "Does not contain" and "X-free" pass only when the record itself says so.
+- **Dry run.** The UI and the API can build the prompt and run the pre-flight guard with no model call. The workbench also shows the product, the evidence, the guard decisions, and the exact prompt.
+- **Stage 2 grading.** `npm run eval:stage2` runs the 120 inbox questions through promptfoo and a second model. The pipeline recomputes the verdict: a reply passes only when groundedness, accuracy, and merchant readiness are all PASS and the hallucination flag is false.
+
+## Tech stack
+
+| Piece | Role |
+| --- | --- |
+| Next.js 16 (App Router) and React 19 | UI and `POST /api/draft` |
+| TypeScript | Application code |
+| Tailwind CSS 4 | Workbench styling |
+| Zod 4 | Environment and request validation |
+| Vercel AI SDK (`ai`) and `@openrouter/ai-sdk-provider` | Text generation through OpenRouter |
+| Vitest | Unit and route tests (no network) |
+| promptfoo | Stage 2 evaluation harness |
+
+Generation settings in `lib/llm/openrouter.ts`: temperature 0, 400 output tokens, one retry, 30 second timeout. Node.js 20.19 or newer (`package.json` `engines`).
 
 ## Quick start
 
-Requirements: Node.js 20.19 or newer and an OpenRouter API key.
-
 ```bash
 npm install
-cp .env.example .env.local      # then add your key
-npm run dev                     # http://localhost:3000
+cp .env.example .env.local   # set OPENROUTER_API_KEY in .env.local
+npm run dev                  # http://localhost:3000
 ```
 
-`.env.local`:
-
-```bash
-OPENROUTER_API_KEY=sk-or-...
-```
-
-Without a key the app still starts. Product resolution, evidence retrieval, the
-prompt and the pre-flight guard all work, and the UI's **Dry run** option shows
-them without calling a model. A live request without a key returns HTTP 503 with
-`missing_api_key`.
-
-### Scripts
+Without a key the server still starts. Resolution, evidence, the prompt, and the pre-flight guard run, and **Dry run** in the UI shows them. A live request without a key returns HTTP 503 with `missing_api_key`.
 
 | Command | What it does |
 | --- | --- |
@@ -40,113 +67,80 @@ them without calling a model. A live request without a key returns HTTP 503 with
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest suite (228 tests, no network) |
-| `npm run analyze:data` | Dataset analysis printed to the terminal |
-| `npm run eval:dry` | Runs the inbox log through resolution, retrieval and the pre-flight guard (no model calls) |
-| `npm run eval` | The same, plus a model call per question; writes JSONL to `evals/results/` |
-| `npm run eval:stage2` | Stage 2: runs promptfoo over the 120 inbox questions, has a judge model grade every reply and writes `draft-grading-report.md` |
-| `npm run eval:stage2:report` | Rebuilds the report from the last promptfoo results, or from `evals/stage2/verdicts.jsonl` with `-- --from-verdicts` |
+| `npm test` | Vitest (228 tests, no network) |
+| `npm run analyze:data` | Print catalog and inbox facts |
+| `npm run eval:dry` | Resolution, retrieval, and pre-flight on all 120 questions (no model) |
+| `npm run eval` | The same, plus one model call per question. Writes JSONL under `evals/results/` |
+| `npm run eval:stage2` | Draft (or replay) the 120 replies, grade them, write `draft-grading-report.md` |
+| `npm run eval:stage2:report` | Rebuild the report from the last promptfoo results |
 
-## Environment variables
+`npm run eval` accepts `--limit <n>`, `--ids Q-001,Q-002`, `--concurrency <n>`, and `--out <path>`. Rebuild a Stage 2 report from `evals/stage2/verdicts.jsonl` with `npm run eval:stage2 -- --from-verdicts`.
 
-| Variable | Required | Default | Purpose |
-| --- | --- | --- | --- |
-| `OPENROUTER_API_KEY` | for live drafts | none | OpenRouter key |
-| `OPENROUTER_MODEL` | no | `openai/gpt-4o-mini` | Model id |
-| `OPENROUTER_BASE_URL` | no | `https://openrouter.ai/api/v1` | API base URL |
-| `OPENROUTER_APP_TITLE` | no | `Shopper Reply Drafter` | Sent as `X-Title` |
-| `OPENROUTER_APP_URL` | no | none | Sent as `HTTP-Referer` |
-| `PREFLIGHT_GUARD` | no | `on` | `off` disables the pre-flight refusal |
-| `GROUNDING_CHECK` | no | `on` | `off` disables the post-generation check |
-| `PROMPT_APPENDIX` | no | `on` | `off` sends the brief's template with nothing appended |
+## Configuration
 
-The three toggles exist so evaluations can measure the raw model against the
-guarded pipeline.
+Copy [`.env.example`](.env.example) to `.env.local`. Names only; put values in `.env.local`, which is gitignored. Commented defaults live in `.env.example` and in the source files named below.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `OPENROUTER_API_KEY` | For a live draft | OpenRouter API key |
+| `OPENROUTER_MODEL` | No | Drafter model id. Default in `lib/config.ts` |
+| `OPENROUTER_BASE_URL` | No | API base URL. Default in `lib/config.ts` |
+| `OPENROUTER_APP_TITLE` | No | Sent as `X-Title` |
+| `OPENROUTER_APP_URL` | No | Sent as `HTTP-Referer` |
+| `PREFLIGHT_GUARD` | No | `on` (default) or `off` |
+| `GROUNDING_CHECK` | No | `on` (default) or `off` |
+| `PROMPT_APPENDIX` | No | `on` (default) appends handling notes. `off` sends the base template only |
+| `JUDGE_MODEL_API_KEY` | For Stage 2 | Judge key. Falls back to `OPENROUTER_API_KEY` |
+| `JUDGE_MODEL` | No | Judge model id. Otherwise the first available candidate in `scripts/stage2/judge.ts` |
+| `JUDGE_BASE_URL` | No | Judge API base URL. Falls back to `OPENROUTER_BASE_URL` |
+| `JUDGE_APP_TITLE` | No | Title sent with judge requests |
+| `STAGE2_DRAFTS_FILE` | No | JSONL of replies to grade instead of drafting again |
+| `STAGE2_JUDGE_BATCH_SIZE` | No | Replies per judge call (1–20). Default 1 |
+| `STAGE2_JUDGE_REASONING_TOKENS` | No | Cap on judge reasoning tokens. `0` leaves it uncapped |
+| `STAGE2_JUDGE_REASONING_EFFORT` | No | `low`, `medium`, `high`, `minimal`, or `none` |
+| `STAGE2_JUDGE_MAX_OUTPUT_TOKENS` | No | Cap on judge output tokens |
+| `STAGE2_JUDGE_MIN_INTERVAL_MS` | No | Minimum gap between judge calls |
+| `STAGE2_REPLAY_NOTE` | No | Note recorded when replaying a drafts file |
+
+`PREFLIGHT_GUARD`, `GROUNDING_CHECK`, and `PROMPT_APPENDIX` exist so an evaluation can compare the guarded pipeline with the raw model.
+
+GitHub Actions: [CI](.github/workflows/ci.yml) runs lint, typecheck, test, and build on pull requests and on pushes to `main`. [Live evaluation](.github/workflows/live-evaluation.yml) and [Stage 2 grading](.github/workflows/stage2-grading.yml) are manual (`workflow_dispatch`). Live evaluation needs an `OPENROUTER_API_KEY` repository secret. Stage 2 needs `OPENROUTER_API_KEY` or `JUDGE_MODEL_API_KEY`. The Stage 2 job fails unless `npm run eval:stage2` exits 0: exit 1 is the do-not-advance recommendation, and exit 2 means a reply was not graded.
 
 ## How a draft is produced
 
+```text
+question → sanitize → resolve product → retrieve evidence → build prompt
+                                                                    │
+              draft ← grounding check ← model (OpenRouter) ←───────┤
+                                                                    │
+                   fixed reply ← pre-flight guard ←────────────────┘
 ```
-question ──▶ sanitize ──▶ resolve product ──▶ retrieve evidence ──▶ build prompt
-                                                                     │
-                 draft ◀── grounding check ◀── model (OpenRouter) ◀──┤
-                                                                     │
-                      exact fixed reply ◀── pre-flight guard ◀──┘
-```
 
-1. **Resolve the product** (`lib/retrieval/product-resolution.ts`). An explicit
-   product id wins, then an id, handle or title written in the question, then a
-   keyword score. When the match is not clear the service returns
-   `needs_product` with candidates instead of guessing.
-2. **Retrieve evidence** (`lib/retrieval/evidence.ts`). The full record is always
-   sent, so retrieval can never hide the answer. It adds the fields that matter
-   for the question and, for ingredient questions, which listed ingredient (if
-   any) the shopper's wording refers to.
-3. **Build the prompt** (`lib/prompt/`). The brief's template is rendered
-   verbatim; the instructions become the system message and the product data,
-   question and `Draft Reply:` cue become the user message.
-4. **Pre-flight guard** (`lib/guardrails/preflight.ts`). Shipping, returns, stock,
-   certifications, pregnancy, shelf life, origin and facility questions are
-   refused without a model call when the record is silent on the topic.
-5. **Generate** (`lib/llm/openrouter.ts`). Temperature 0, 400 output tokens, one
-   retry, 30 second timeout.
-6. **Grounding check** (`lib/guardrails/grounding-check.ts`). Every word of the
-   draft must trace back to the record, to a catalog common name for a listed
-   ingredient, to a generic reply word, or to the shopper's own wording inside a
-   negated sentence that is about the listing. A failed check replaces the draft
-   with the exact fixed reply. It never repairs a draft.
+1. **Resolve** (`lib/retrieval/product-resolution.ts`).
+2. **Retrieve** (`lib/retrieval/evidence.ts`). Retrieval cannot hide the answer: the full record is always sent.
+3. **Prompt** (`lib/prompt/`). The base template is the system and user messages. With `PROMPT_APPENDIX=on`, six handling notes are appended. They cover INCI names, "not listed" phrasing, safety wording, the missing currency unit, and reply format. They do not replace the rules. A test asserts the base template character for character.
+4. **Pre-flight** (`lib/guardrails/preflight.ts`). A topic refuses only when the record is silent, the topic word sits in a sentence that asks something, and a self-description ("I'm vegan") is not treated as the question. A question that mixes an unanswerable topic with an answerable one is refused as a whole.
+5. **Generate** (`lib/llm/openrouter.ts`). The rest of the app depends on a small `GenerateFn`, so tests and dry runs inject a stub.
+6. **Grounding** (`lib/guardrails/grounding-check.ts`). Failed drafts are replaced, never repaired.
 
-### Grounding rules
-
-- Only the fields in `data/catalog/product-pages.csv` are facts. Nothing is
-  inferred from world knowledge.
-- Common names come only from the catalog's own parenthetical names, for example
-  `Butyrospermum Parkii (Shea) Butter` or `Tocopherol (Vitamin E)`. The index in
-  `lib/ingredients/alias-index.ts` is built from the file. A name the catalog never
-  prints (`retinol`, `argan oil`) stays unresolved.
-- An absent ingredient is reported as "not listed", never as "does not contain".
-  The grounding check enforces this: a negated sentence may echo the shopper's
-  wording only when it is about the listing, so "tree nuts are not listed in the
-  ingredient list" passes while "it does not contain tree nuts" and "there are
-  no tree nuts in this product" become the fixed reply. The only exception
-  is an absence the record itself states, for example "Free from fragrance and
-  essential oils."
-- "X-free" statements need a free-from statement in the record.
-- Prices are quoted without a currency unit because the data has none.
-- Safety, suitability, shipping, returns, stock, certification and origin are
-  never asserted.
+Prices are quoted with no currency unit because the CSV has none. Safety, suitability, shipping, returns, stock, certification, and origin are never asserted.
 
 ### Blank allergen statements
 
-Six of the 40 products have an empty `allergen_statement`, including `DSP-001`
-Calendula Healing Balm. The value is stored as `null`, sent to the model as
-`Allergen statement: Not provided` and shown in the UI as "Not provided in the
-catalog." There is no canned reply for it. What the shopper gets depends on the
-question:
+Six of the 40 products have an empty `allergen_statement`, including `DSP-001` Calendula Healing Balm. The value is stored as `null`, sent to the model as `Allergen statement: Not provided`, and shown in the UI as "Not provided in the catalog."
 
 | Shopper asks | What happens |
 | --- | --- |
-| "is it made in a facility that handles tree nuts?" | The pre-flight guard refuses. The record is silent, so the reply is the exact fixed reply and no model call is made. |
-| "does it contain tree nuts?", "is this safe for a nut allergy?", "does it have an allergen statement?" | The model is called with the ingredient list and the note "No allergen statement is provided for this product." |
+| Whether it is made in a facility that handles tree nuts | Pre-flight refuses. Fixed reply. No model call. |
+| Whether it contains tree nuts, is safe for a nut allergy, or has an allergen statement | The model is called with the ingredient list and the note that no allergen statement is provided. |
 
-The grounding check then decides what can be sent:
+The grounding check then keeps a reply that lists ingredients or says the details include no allergen statement, and replaces safety claims, "nut-free", facility claims, and "it does not contain nuts". On `DSP-001` that last claim would be false: the ingredient list includes Prunus Amygdalus Dulcis Oil.
 
-- **Kept:** listing the ingredients and saying that the product details do not
-  include an allergen statement; naming a listed ingredient, for example "it
-  contains sweet almond oil, listed as Prunus Amygdalus Dulcis Oil".
-- **Replaced with the fixed reply:** safety claims ("safe for people with
-  nut allergies"), "nut-free", facility claims, and any claim that something is
-  not in the product ("it does not contain nuts"). On `DSP-001` that last claim
-  would be false, because the ingredient list includes Prunus Amygdalus Dulcis
-  Oil.
+### Prompt template
 
-The UI shows the product referenced, the shopper message and the draft reply,
-plus the evidence fields, the guard decisions and the exact prompt.
+`lib/prompt/template.ts` holds the base template. `{productData}` and `{question}` are the only placeholders.
 
-## Prompt template
-
-`lib/prompt/template.ts` holds the template verbatim:
-
-```
+```text
 You are a Shopify Inbox assistant helping merchants answer shopper questions.
 
 You must ONLY use information contained in the provided product data.
@@ -178,299 +172,83 @@ Shopper Question:
 Draft Reply:
 ```
 
-With `PROMPT_APPENDIX=on` (the default) six handling notes are appended to the
-instructions. They cover INCI names, "not listed" phrasing, safety wording, the
-missing currency unit and reply format. They do not change the rules. A test
-asserts that the template matches the text above character for character.
+## Data
 
-## Dataset analysis
+Reproduce this section with `npm run analyze:data`.
 
-Reproduce everything in this section with `npm run analyze:data`.
+**Catalog** (`data/catalog/product-pages.csv`): `product_id`, `product_handle`, `title`, `product_type`, `vendor`, `price`, `size`, `description`, `ingredient_list`, `allergen_statement`, `usage_instructions`, `page_url`, `last_updated`.
 
-### Catalog: `data/catalog/product-pages.csv`
-
-Columns: `product_id, product_handle, title, product_type, vendor, price, size,
-description, ingredient_list, allergen_statement, usage_instructions, page_url,
-last_updated`.
-
-- 40 products, `DSP-001` to `DSP-040`, unique handles.
-- Product types: Balm 6, Serum 5, Moisturizer 5, Lip Balm 4, Cleanser 4, Body Oil
-  4, Sunscreen 4, Mask 3, Toner 3, Gift Set 2.
+- 40 products. Types: Balm 6, Serum 5, Moisturizer 5, Lip Balm 4, Cleanser 4, Body Oil 4, Sunscreen 4, Mask 3, Toner 3, Gift Set 2.
 - `price` runs from 8.00 to 52.00 with no currency symbol or currency column.
-- `size` is in g or ml; the two gift sets list their items.
+- `size` is in g or ml. The two gift sets list their items.
 - `allergen_statement` is empty for 6 products.
-- `ingredient_list` has 94 distinct listings, 89 distinct INCI names and 34
-  common names given in parentheses.
-- Quoted fields contain commas in every row, so the file is read with an RFC 4180
-  parser (`lib/csv.ts`).
+- `ingredient_list`: 94 distinct listings, 89 distinct INCI names, 34 common names in parentheses.
+- Quoted fields contain commas, so `lib/csv.ts` parses the file as RFC 4180.
 
-### Inbox log: `data/inbox/shopper-questions.csv`
-
-Columns: `question_id, product_id, chat_received_at, shopper_first_name,
-question_text, question_category, ingredient_mentioned, answerable_from_page,
-expected_answer_note`.
+**Inbox log** (`data/inbox/shopper-questions.csv`): `question_id`, `product_id`, `chat_received_at`, `shopper_first_name`, `question_text`, `question_category`, `ingredient_mentioned`, `answerable_from_page`, `expected_answer_note`.
 
 - 120 questions: ingredient 38, allergen 27, other 25, usage 16, size_price 14.
-- Every `product_id` exists in the catalog. Five products have no question:
-  `DSP-028`, `DSP-030`, `DSP-032`, `DSP-034`, `DSP-037`.
+- Every `product_id` exists in the catalog. Five products have no question: `DSP-028`, `DSP-030`, `DSP-032`, `DSP-034`, `DSP-037`.
+- Source labels: `answerable_from_page` is true for 77 and false for 43.
 
-### The log's labels are not ground truth
+`answerable_from_page` and `expected_answer_note` were written against a different catalog than this snapshot. They are kept as source labels and never decide an answer. Where a label and the record disagree, the record wins. The UI shows a mismatch warning when the shopper's wording names another product type.
 
-`answerable_from_page` and `expected_answer_note` were written against a
-different catalog than this snapshot. They are kept as source labels and are
-never used to decide an answer. The judge is shown `expected_answer_note` as a
-pointer to what the page should answer; the record stays the source of truth.
+Conflicts the analysis prints:
 
-- 53 questions name a product type that the referenced row is not (Q-002 asks
-  about a "body butter" on `DSP-007`, which is a lip balm).
-- 44 questions use an `ingredient_mentioned` that is not in the product's
-  ingredient list.
-- 15 notes cite a size the `size` field does not have and 3 cite a price the
-  `price` field does not have.
-- 12 notes claim usage or free-from text the record does not contain (for
-  example "twice daily", "patch test", "paraben-free").
-
-The catalog is the only source of truth. Where a label and the record disagree,
-the record wins and the UI shows a mismatch warning when the shopper's wording
-names another product type.
+- 53 questions name a product type the referenced row is not.
+- 44 questions use an `ingredient_mentioned` that is not in that product's ingredient list.
+- 15 notes cite a size the `size` field does not have, and 3 cite a price the `price` field does not have.
+- 12 notes claim usage or free-from text the record does not contain.
 
 ## Evaluation
 
 ### Dry run
 
-`npm run eval:dry` runs all 120 questions through resolution, retrieval and the
-pre-flight guard without a model call. Current result:
+`npm run eval:dry` on the current tree, all 120 questions, no model call:
 
 | Outcome | Questions |
 | --- | --- |
 | Would call the model | 85 |
 | Refused by the pre-flight guard | 35 |
 
-Pre-flight refusals by topic: pregnancy 6, shipping 6, certification 6, stock 5,
-returns 5, shelf life 3, facility 3, children 1.
+Pre-flight refusals: pregnancy 6, shipping 6, certification 6, stock 5, returns 5, shelf life 3, facility 3, children 1.
 
-Against the source labels: 31 questions labelled unanswerable are refused, and 4
-labelled answerable are refused (Q-039 vegan, Q-074 facility, Q-079 shipping,
-Q-096 facility). In each of those four the record is silent on the topic. Twelve
-questions labelled unanswerable go to the model because the record does contain
-the answer.
+Against the source labels: 31 questions labelled unanswerable are refused, and 4 labelled answerable are refused (Q-039 certification, Q-074 facility, Q-079 shipping, Q-096 facility). In each of those four the record is silent on the topic. Twelve questions labelled unanswerable still go to the model because the record does contain related text.
 
-`npm run eval` adds a model call per question and writes one JSONL record per
-question to `evals/results/`. Each record holds the draft, the guard decisions,
-the supporting fields and the source label, which is what later scoring needs:
+### Live run and Stage 2
 
-- **Hallucination rate**: share of drafts with a failed grounding check, or a
-  draft that asserts something outside the record.
-- **Groundedness**: share of drafts whose wording is supported by the record
-  (`supporting_fields` is non-empty and no term was flagged).
-- **Send-readiness**: share of drafts a merchant could send unchanged; the
-  fixed reply counts as send-ready only when the record really lacks the
-  answer, and only when it hands the question to the merchant.
+`npm run eval` was run on 2026-12-05 with the default drafter model. The replies are committed at `evals/stage2/replay/stage1-live-2026-12-05.jsonl`. The committed grade of that file is [`draft-grading-report.md`](draft-grading-report.md) (judge `nvidia/nemotron-3-ultra-550b-a55b:free`, temperature 0, six replies per call, reasoning capped at 1,200 tokens). The report's Method section describes that run: the judge was shown each question's `expected_answer_note`.
 
-Options: `--limit <n>`, `--ids Q-001,Q-002`, `--concurrency <n>`, `--out <path>`.
-
-### Live run
-
-`npm run eval` was run on 2026-12-05 with `openai/gpt-4o-mini` at temperature 0.
-It ran on a GitHub runner (Actions run 47377664327), because the development
-sandbox cannot reach `openrouter.ai`. All 120 questions completed with no
-errors; the 85 model calls took 0.6 to 1.1 seconds each (median 0.8). This is
-the run the Stage 2 report grades. The first live run, on 2026-12-04, used the
-one-sentence fixed reply; the second sentence that hands the question to the
-merchant is the only change between the two runs.
-
-| Outcome | Questions |
-| --- | --- |
-| Answered: the draft passed the grounding check | 9 |
-| Refused by the pre-flight guard, no model call | 35 |
-| The model replied with the fixed no-answer reply | 72 |
-| Draft replaced for unsupported terms | 4 |
-
-Against the source labels, 9 of the 77 questions labelled answerable were
-answered and 68 were not. None of the 43 labelled unanswerable was answered.
-
-**What the model writes when it answers.** One or two short sentences that quote
-the record:
-
-> Q-064, DSP-004, "hey does this balm have beeswax in it?": Yes, this balm contains beeswax, listed as Cera Alba (Beeswax) in the ingredients.
-
-> Q-087, DSP-004, "Is there shea butter in this one?": Yes, this product contains shea butter, listed as Butyrospermum Parkii (Shea) Butter in the ingredients. Please note that it is made in a facility that also handles tree nuts.
-
-> Q-117, DSP-033, "does this one have almond in it?": The product does not list almond in the ingredient list under that name or any name the catalog uses for it.
-
-**Where it abstains.** The model returned the fixed no-answer reply for 72 of
-the 85 calls.
-
-- 39 are questions whose named ingredient (`ingredient_mentioned` in the log) is not in the product's ingredient list. 41 such questions reached the model; it answered one, with "not listed" wording.
-- 31 name no ingredient: 11 usage questions (how often, patch testing, the number of pumps, use on the lips), 11 size and price questions (a size the record does not list, a refill, a multi-buy discount), and 9 that ask whether the product is nut-free, fragrance-free, paraben-free or free of essential oils.
-- 2 name an ingredient the product does list (vitamin E, Q-007 and Q-070).
-
-**What the guard replaced.** Four drafts were replaced for unsupported terms.
-The flagged words were `get` (Q-046), `comes` and `priced` (Q-052), `dsp`, `004`
-and `get` (Q-076) and `regardless` (Q-111). These are ordinary words and an id
-the shopper used, so the lexical check is stricter than the record requires.
-The results file does not keep the model's raw text, so only the flagged words
-are known for these four.
-
-**What this means.** With this model and this prompt the drafter answers 9 of
-the 120 inbox questions. The dry run's "85 would call the model" says how many
-questions reach the model, not how many get an answer. The prompt has not been
-changed in response to this run.
-
-The replies are `evals/stage2/replay/stage1-live-2026-12-05.jsonl`, the file the
-Stage 2 report grades. The first run's replies are not committed.
-
-## Stage 2: grading the replies
-
-`npm run eval:stage2` answers one question about every reply the drafter
-produces for the 120 inbox questions: could a merchant send it as it is?
-
-A second model judges each reply on groundedness, accuracy and merchant
-readiness. promptfoo runs the cases (`promptfooconfig.yaml`); its provider calls
-the drafter and its assertion calls the judge. The judge sees the same product
-data block the drafter was given, the shopper's question, the draft and the
-reviewer's pointer for that question: the parts of the product page that the
-reviewer's `expected_answer_note` names, such as size and price, and never the
-note's text. It never sees the `answerable_from_page` label. The rubric tells
-it that the pointer cannot put an answer on the page or take one off it, and
-that the product page data decides.
-
-- Judge prompt: `scripts/stage2/rubric.ts`
-- Judge client and the critical failure rule: `scripts/stage2/judge.ts`
-- Report: `draft-grading-report.md`, written by the run; its Per-Question Results table has one row per `question_id` (120 rows)
-- Raw verdicts: `evals/stage2/verdicts.jsonl`
-- Launch bar: 60% send-ready (72 of 120) and no made-up ingredient, certification, allergen statement, shipping detail or product feature
-
-The pipeline does not take the judge's own `final_verdict` on trust. It
-recomputes the verdict: a reply passes only when all three criteria are PASS and
-the hallucination flag is false. A reply that could not be graded is recorded as
-a FAIL and counted as ungraded.
-
-Environment: `JUDGE_MODEL_API_KEY` (falls back to `OPENROUTER_API_KEY`) and
-`JUDGE_MODEL` (default: the first available candidate listed in
-`scripts/stage2/judge.ts`). To grade a frozen run instead of drafting again:
-`STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-05.jsonl npm run eval:stage2`.
-
-The `Stage 2 grading` workflow runs the same command on a GitHub runner, uploads
-the report as an artifact and publishes the verdicts on a check run of the
-commit. Its inputs are the judge model, the number of replies per judge call and
-the file of replies to replay.
-
-### Result
-
-The 120 replies of the live Stage 1 run of 2026-12-05 were graded again on
-2026-12-05, this time with the reviewer's `expected_answer_note` shown to the
-judge. Every reply was graded; none was left ungraded.
-
-| Measure | Value |
-| --- | --- |
-| Total replies evaluated | 120 |
-| Total passed | 62 |
-| Total failed | 58 |
-| Send-ready | 51.7% (the bar is 60%, 72 replies) |
-| Hallucinations | 0 |
-
-**Recommendation: DO NOT ADVANCE.** 62 send-ready replies are 10 short of the
-72 the bar needs. All 58 failures are one thing: the drafter sent the fixed
-no-answer reply although the page contains the answer, for example when the
-shopper asks whether an ingredient is in the product and the ingredient list is
-given. Nothing was invented: no ingredient, certification, allergen statement,
-shipping detail or feature was made up, which is the second half of the bar.
-
-| Reply came from | Replies | Passed | Failed |
+| What produced the reply | Replies | Passed | Failed |
 | --- | --- | --- | --- |
 | Model reply that passed the grounding check | 9 | 9 | 0 |
-| Model wrote the no-answer reply | 72 | 20 | 52 |
+| Model wrote the fixed no-answer reply | 72 | 20 | 52 |
 | Pre-flight guard refusal | 35 | 33 | 2 |
 | Draft replaced by the grounding check | 4 | 0 | 4 |
 
-`draft-grading-report.md` has the full breakdown, with examples and the judge's
-reason for every reply, and a Per-Question Results table with one row per
-`question_id` (120 rows). The raw verdicts are in `evals/stage2/verdicts.jsonl`.
+| Measure | Value |
+| --- | --- |
+| Passed | 62 |
+| Failed | 58 |
+| Send-ready | 51.7% (bar 60%, 72 of 120) |
+| Hallucinations | 0 |
+| Recommendation | DO NOT ADVANCE |
 
-### What the reviewer's notes changed
+All 58 failures are "missing answer when the page has it": the drafter sent the fixed reply although the page contains the answer. The prompt has not been changed in response to this run.
 
-The same 120 replies, graded by the same judge without the notes, came out 66
-passed and 54 failed. Showing the judge the notes changed 24 verdicts: 14
-replies that passed now fail, and 10 that failed now pass.
+Four drafts were replaced for unsupported terms. The flagged words were `get` (Q-046), `comes` and `priced` (Q-052), `dsp`, `004`, and `get` (Q-076), and `regardless` (Q-111). Those are ordinary words and an id the shopper used, so the lexical check is stricter than the record requires. The results file does not keep the model's raw text for those four.
 
-The rubric tells the judge that the note is a pointer, not a fact, and that the
-product page data wins when the two disagree. This judge does not always do
-that:
+Q-117 says "any name the catalog uses for it". The judge passed it. The report's Wording Cross-Check notes that the send-ready count may be one reply too high.
 
-- In at least nine of the 14 new failures the verdict rests on the note's claim
-  that the page has the size, price or statement the shopper asked about, which
-  it does not. Q-096: the judge wrote "Allergen statement notes facility handles
-  tree nuts"; DSP-002's allergen statement reads "Contains menthol and camphor.
-  Patch test before first use." Q-120: the judge wrote "Product page includes
-  patch test instruction"; DSP-021's usage instructions do not mention a patch
-  test. Q-114: the note gives a price of 42.00 for a 50 ml bottle; DSP-006 lists
-  30 g at 20.00.
-- Nine of the 10 new passes are ingredient or allergen questions the page
-  answers with its ingredient list: Q-006, Q-018, Q-020, Q-040, Q-042, Q-059,
-  Q-086, Q-088 and Q-090. The notes led the judge the other way on seven of
-  them. Only Q-063 is a pass the page supports: the note claimed patch-test
-  guidance that DSP-036 does not have.
-- Four changes agree with the page data: Q-012, Q-022 and Q-037 now fail because
-  the ingredient list answers the question, and Q-063 now passes.
+The same 120 replies, graded by the same judge without the notes, were recorded as 66 passed and 54 failed. Showing the note text changed 24 verdicts (14 new failures, 10 new passes). In at least nine of the 14 new failures the verdict rests on a size, price, or statement the record does not have (Q-096, Q-114, Q-120 among them). The current judge code shows the parts of the page the note names, not the note's text (`scripts/stage2/grade.ts`, `scripts/stage2/rubric.ts`). The committed 62/58 verdicts were graded with the earlier note text and have not been graded again with the pointer.
 
-So 62 of 120 is not a better measurement than 66 of 120. The notes move this
-judge away from the page data more often than they help it.
-
-The rubric line was tightened after this run, and a probe on 12 of these
-questions then showed the judge still repeating a claim from the note as a
-page fact in 6 of them. The judge is now given only the parts of the page the
-note names, which removed every such claim on the same 12 questions. The 62/58
-verdicts above were graded with the first version of the line, and the replies
-have not been graded again with either version that followed.
-
-### How this run was judged
-
-The judge was `nvidia/nemotron-3-ultra-550b-a55b:free`, a different model family
-from the drafter, at temperature 0. It was shown the reviewer's
-`expected_answer_note` for each question. It graded six replies per call, 20
-calls for the 120 replies, with its reasoning capped at 1,200 tokens per call:
+To grade the frozen replies:
 
 ```bash
-STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-05.jsonl \
-JUDGE_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free \
-STAGE2_JUDGE_BATCH_SIZE=6 STAGE2_JUDGE_REASONING_TOKENS=1200 \
-npm run eval:stage2
+STAGE2_DRAFTS_FILE=evals/stage2/replay/stage1-live-2026-12-05.jsonl npm run eval:stage2
 ```
 
-That was not the first choice. The run started with
-`anthropic/claude-sonnet-4.5`, one call per reply. The first seven replies were
-graded; from the eighth on OpenRouter refused the judge with HTTP 402, first
-"given your current in-flight requests", then "This request's maximum cost
-exceeds your available credits". The OpenRouter account behind the key had no
-credits left (usage $0.13, credits $0), and a free model allows 50 requests a
-day, so the replies were graded in batches instead. The report says so in its
-Method and Limitations sections.
-
-With credits on the account the same pipeline grades one reply per call with a
-paid judge, which is the configuration the defaults in `scripts/stage2/judge.ts`
-describe:
-
-```bash
-JUDGE_MODEL=anthropic/claude-sonnet-4.5 npm run eval:stage2
-```
-
-One thing to know about this run: one reply, Q-117, says "any name the catalog
-uses for it". The judge passed it, so the send-ready count may be one reply too
-high. The report lists this under Wording Cross-Check.
-
-The fixed no-answer reply changed after the first grading run. It now ends with
-"The merchant will check and get back to you.", and the rubric fails a no-answer
-reply that does not hand the question to the merchant. The 120 replies were
-drafted and graded again with the new reply on 2026-12-05, once the free judge
-quota had reset at 00:00 UTC. All 111 no-answer replies hand the question to the
-merchant; 53 of them passed, because the page does not contain the answer, and
-58 failed, because it does.
-
-The bar was corrected after the first run, from the 85% and 2% hallucination
-allowance the pipeline was first written with to the 60% and zero made-up facts
-set for this stage. The verdicts were not changed, and 62 of 120 is below
-either bar.
+A paid judge, one reply per call, is the default candidate list in `scripts/stage2/judge.ts`. Set `JUDGE_MODEL` to choose one.
 
 ## API
 
@@ -480,74 +258,69 @@ either bar.
 { "question": "Does it contain beeswax?", "productId": "DSP-022", "dryRun": false }
 ```
 
-`productId` is optional; omit it to detect the product from the question.
+`productId` is optional. Omit it to detect the product from the question. `dryRun` defaults to false.
 
 | HTTP | When |
 | --- | --- |
 | 200 | `answered`, `unanswerable`, `needs_product`, `dry_run` |
-| 400 | Malformed body, empty question, question over 2000 characters, unknown product id |
-| 503 | No `OPENROUTER_API_KEY` |
+| 400 | Malformed body, empty question, question over 2,000 characters, unknown product id |
+| 503 | No `OPENROUTER_API_KEY` on a live request |
 | 502 | The model provider failed |
 | 500 | Anything else |
 
-The response includes `status`, `draft`, `product`, `resolution`, `evidence`,
-`guard` (pre-flight, grounding, mismatch), `model`, `prompt` and `error`.
+The JSON body includes `status`, `draft`, `product`, `resolution`, `evidence`, `guard` (pre-flight, grounding, mismatch), `model`, `prompt`, and `error`.
 
 ## Project structure
 
-```
-app/
-  api/draft/route.ts      POST /api/draft
-  layout.tsx, page.tsx    App Router shell; the page loads the data files
-  globals.css
-components/               UI: workbench, product card, draft panel, evidence,
-                          guard report, prompt preview
-lib/
-  catalog/                CSV schemas, loaders, record serializer
-  ingredients/            catalog-derived ingredient alias index
-  retrieval/              product resolution, evidence retrieval
-  prompt/                 template and prompt builder
-  llm/                    OpenRouter service behind a small GenerateFn interface
-  guardrails/             pre-flight guard, grounding check, word lists
-  draft-service.ts        orchestration with injectable dependencies
-  config.ts, csv.ts, text.ts
-types/                    product, inbox, draft
-data/
-  catalog/product-pages.csv
-  inbox/shopper-questions.csv
-scripts/
-  analyze-data.ts, run-eval.ts
-  stage2/                 judge prompt, judge client, drafter provider,
-                          report builder, promptfoo glue
-promptfooconfig.yaml      Stage 2 evaluation (120 inbox questions)
-draft-grading-report.md   Stage 2 report, written by `npm run eval:stage2`
-evals/stage2/
-  verdicts.jsonl          one judge verdict per question
-  replay/                 the live Stage 1 replies the report grades
-tests/                    Vitest suite
+```text
+app/                  page, layout, POST /api/draft
+components/           workbench, product card, draft, evidence, guards, prompt
+lib/catalog/          CSV schemas, loaders, record serializer
+lib/ingredients/      alias index built from the catalog
+lib/retrieval/        product resolution and evidence
+lib/prompt/           template and prompt builder
+lib/llm/              OpenRouter generator
+lib/guardrails/       pre-flight, grounding check, word lists
+lib/draft-service.ts  orchestration with injectable dependencies
+data/catalog/         product-pages.csv
+data/inbox/           shopper-questions.csv
+scripts/              analyze-data, run-eval, stage2/
+promptfooconfig.yaml  Stage 2 cases
+evals/stage2/         committed verdicts and the replayed live replies
+tests/                Vitest
 ```
 
-The CSV files are read from disk at request time and cached in the process, so
-replacing the snapshot only needs a server restart.
+Replacing a CSV takes effect on the next server start. The loaders cache the files in the process. `next.config.ts` traces `data/` into the serverless bundle for `/` and `/api/*`.
 
 ## Tests
 
-`npm test` runs 228 tests against the real catalog file and a stub model. They
-cover the CSV parser, catalog validation, alias resolution, product resolution,
-evidence selection, the prompt template, both guardrails, the draft service, the
-API route, and the Stage 2 pipeline (judge output parsing, the critical failure
-rule, the report numbers and the pass bar).
+`npm test` runs 228 tests against the real catalog file and a stub model. They cover the CSV parser, catalog validation, alias resolution, product resolution, evidence selection, the prompt template, both guardrails, the draft service, the API route, and the Stage 2 pipeline (judge output parsing, the critical-failure rule, report numbers, and the pass bar).
 
 ## Limitations
 
-- The grounding check is lexical. It catches invented specifics (ingredients,
-  claims, numbers, currency, free-from statements, claims of absence) but does
-  not prove that a sentence is semantically correct. It is a safety net behind
-  the prompt.
-- A claim of absence that refers to the listing passes the check: "according to
-  the ingredient list, it does not contain nuts" is read as a statement about
-  the list. The prompt's handling notes ask for "not listed" wording.
-- The pre-flight guard uses keyword patterns. A topic phrased in an unusual way
-  reaches the model, where the prompt rules and the grounding check still apply.
-- Ingredient common names are limited to what the catalog prints. A shopper's
-  synonym that the catalog does not use is treated as a separate, unlisted name.
+- The grounding check is lexical. It catches invented ingredients, claims, numbers, currency, and free-from statements. It does not prove a sentence is semantically correct.
+- A claim of absence that refers to the listing ("according to the ingredient list, it does not contain nuts") can pass. The handling notes ask for "not listed" wording.
+- The pre-flight guard uses keyword patterns. An unusually phrased topic reaches the model, where the prompt rules and the grounding check still apply.
+- A shopper synonym the catalog never prints is treated as a separate, unlisted name.
+- Stage 2 verdicts are one judge model's reading of the rubric. The committed run batched six replies per call. The report's Limitations section records both.
+
+## Roadmap
+
+These are gaps already visible in the code, the dry run, or `draft-grading-report.md`. There is no separate issue tracker list beyond GitHub issues.
+
+- Raise send-ready rate to the stage bar (72 of 120) by answering questions the page already answers, without inventing facts. All 58 failures in the committed report are that abstention. The prompt has not been edited in response to the 2026-12-05 run.
+- Re-grade `evals/stage2/replay/stage1-live-2026-12-05.jsonl` with the current judge, which receives the page parts a note names rather than the note text. The committed 62/58 verdicts predate that change.
+- Stop the grounding check from flagging ordinary words and shopper-used ids (`get`, `comes`, `priced`, `regardless`, `dsp`, `004` on Q-046, Q-052, Q-076, and Q-111).
+- The pre-flight guard is keyword-based (`lib/guardrails/preflight.ts`). A topic phrased outside those patterns still depends on the prompt and the lexical check.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Open or claim an issue before a non-trivial pull request. [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SECURITY.md](SECURITY.md) describe how to report conduct and vulnerabilities.
+
+## License
+
+[MIT](LICENSE). Copyright (c) 2026 Jithin J Nair.
+
+## Author
+
+Built by [Jithin J Nair](https://github.com/Jithin-J-Nair).
